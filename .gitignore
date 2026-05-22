@@ -1,0 +1,23 @@
+# Build output — exe and all runtime data (logs, scripts, maps, user config)
+build/bin/
+
+# Frontend
+frontend/node_modules/
+frontend/dist/
+frontend/package.json.md5
+
+# Test artifacts
+coverage
+coverage.out
+*.coverprofile
+
+# IDE
+.vscode/
+.idea/
+
+# Claude Code project files
+.claude/
+
+# OS
+.DS_Store
+Thumbs.db

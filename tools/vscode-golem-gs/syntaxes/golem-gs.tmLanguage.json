@@ -1,0 +1,127 @@
+{
+  "name": "Golem Script",
+  "scopeName": "source.golem-gs",
+  "fileTypes": ["gs"],
+  "patterns": [
+    { "include": "#comment" },
+    { "include": "#block" },
+    { "include": "#keyword-block" },
+    { "include": "#keyword-statement" },
+    { "include": "#variable" },
+    { "include": "#operator" },
+    { "include": "#number" }
+  ],
+  "repository": {
+    "comment": {
+      "name": "comment.line.double-slash.golem-gs",
+      "match": "//.*$"
+    },
+
+    "variable": {
+      "patterns": [
+        {
+          "name": "variable.other.golem-gs",
+          "match": "\\$\\{[a-zA-Z_][a-zA-Z0-9_]*\\}"
+        },
+        {
+          "name": "variable.other.golem-gs",
+          "match": "\\$[a-zA-Z_][a-zA-Z0-9_]*"
+        },
+        {
+          "name": "variable.other.golem-gs",
+          "match": "\\$[0-9]"
+        },
+        {
+          "name": "variable.other.golem-gs",
+          "match": "%%[0-9]"
+        }
+      ]
+    },
+
+    "operator": {
+      "name": "keyword.operator.golem-gs",
+      "match": "==|!=|<=|>=|<|>|[+\\-*/%]"
+    },
+
+    "number": {
+      "name": "constant.numeric.golem-gs",
+      "match": "\\b[0-9]+(\\.[0-9]+)?\\b"
+    },
+
+    "block-innards": {
+      "patterns": [
+        { "include": "#comment" },
+        { "include": "#variable" },
+        { "include": "#operator" },
+        { "include": "#number" },
+        {
+          "name": "keyword.control.golem-gs",
+          "match": "\\b(if|else|elseif|break)\\b"
+        },
+        {
+          "name": "keyword.other.golem-gs",
+          "match": "\\b(echo|send|bell|read|delay|math|var|list|foreach|repeat|show|alias|unalias|trigger|untrigger|highlight|unhighlight|timer|untimer|bind|unbind)\\b"
+        }
+      ]
+    },
+
+    "block": {
+      "name": "string.other.block.golem-gs",
+      "begin": "\\{",
+      "end": "\\}",
+      "beginCaptures": { "0": { "name": "punctuation.definition.block.begin.golem-gs" } },
+      "endCaptures":   { "0": { "name": "punctuation.definition.block.end.golem-gs" } },
+      "patterns": [
+        { "include": "#block" },
+        { "include": "#block-innards" }
+      ]
+    },
+
+    "keyword-block": {
+      "patterns": [
+        {
+          "comment": "alias name { body }",
+          "match": "\\b(alias|unalias)\\b\\s+([a-zA-Z_][a-zA-Z0-9_]*)?",
+          "captures": {
+            "1": { "name": "keyword.other.golem-gs" },
+            "2": { "name": "entity.name.function.golem-gs" }
+          }
+        },
+        {
+          "comment": "timer name { body } seconds",
+          "match": "\\b(timer|untimer)\\b\\s+([a-zA-Z_][a-zA-Z0-9_]*)?",
+          "captures": {
+            "1": { "name": "keyword.other.golem-gs" },
+            "2": { "name": "entity.name.function.golem-gs" }
+          }
+        },
+        {
+          "comment": "bind key { body }",
+          "match": "\\b(bind|unbind)\\b\\s+([a-zA-Z0-9_.+/-]+)?",
+          "captures": {
+            "1": { "name": "keyword.other.golem-gs" },
+            "2": { "name": "entity.name.function.golem-gs" }
+          }
+        },
+        {
+          "comment": "foreach $list item { body }",
+          "match": "\\b(foreach)\\b",
+          "name": "keyword.control.golem-gs"
+        }
+      ]
+    },
+
+    "keyword-statement": {
+      "patterns": [
+        {
+          "name": "keyword.control.golem-gs",
+          "match": "\\b(if|else|elseif|break)\\b"
+        },
+        {
+          "name": "keyword.other.golem-gs",
+          "match": "\\b(trigger|untrigger|highlight|unhighlight|echo|send|bell|read|delay|math|var|list|repeat|show)\\b"
+        }
+      ]
+    }
+  }
+}

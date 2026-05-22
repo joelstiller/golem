@@ -1,0 +1,760 @@
+package session
+
+import (
+	"os"
+	"strings"
+	"testing"
+
+	"golem/internal/mapper"
+)
+
+// newTestSession creates a Session with nil conn/mapper for unit testing methods
+// that don't touch the network.
+func newTestSession() (*Session, *[]string) {
+	var out []string
+	s := New(nil, func(text string) { out = append(out, text) }, nil)
+	return s, &out
+}
+
+// newFullSession creates a Session with a real (empty) mapper for tests that
+// exercise processLine / handleLine (which call mapper.Line).
+func newFullSession() (*Session, *[]string) {
+	var out []string
+	tmp := os.TempDir()
+	m := mapper.New(tmp + "/golem-test-map.json")
+	s := New(nil, func(text string) { out = append(out, text) }, m)
+	return s, &out
+}
+
+// ── stripANSI ─────────────────────────────────────────────────────────────────
+
+func TestStripANSI_Plain(t *testing.T) {
+	got := stripANSI("hello world")
+	if got != "hello world" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestStripANSI_Color(t *testing.T) {
+	got := stripANSI("\x1b[31mred\x1b[0m text")
+	if got != "red text" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestStripANSI_Multiple(t *testing.T) {
+	got := stripANSI("\x1b[1m\x1b[32mbold green\x1b[0m")
+	if got != "bold green" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestStripANSI_Empty(t *testing.T) {
+	got := stripANSI("")
+	if got != "" {
+		t.Errorf("got %q", got)
+	}
+}
+
+// ── expandFastwalk ────────────────────────────────────────────────────────────
+
+func TestExpandFastwalk_NoNumbers(t *testing.T) {
+	got := expandFastwalk("north")
+	if got != nil {
+		t.Errorf("plain direction should not expand, got %v", got)
+	}
+}
+
+func TestExpandFastwalk_WithCount(t *testing.T) {
+	got := expandFastwalk("3n")
+	if len(got) != 3 {
+		t.Fatalf("expected 3 directions, got %v", got)
+	}
+	for _, d := range got {
+		if d != "n" {
+			t.Errorf("expected n, got %q", d)
+		}
+	}
+}
+
+func TestExpandFastwalk_Mixed(t *testing.T) {
+	got := expandFastwalk("2ne")
+	if len(got) != 3 {
+		t.Fatalf("expected 3 (n n e), got %v", got)
+	}
+}
+
+func TestExpandFastwalk_Single(t *testing.T) {
+	got := expandFastwalk("1s")
+	if len(got) != 1 || got[0] != "s" {
+		t.Errorf("expected [s], got %v", got)
+	}
+}
+
+func TestExpandFastwalk_InvalidChars(t *testing.T) {
+	got := expandFastwalk("3x") // x is not a valid direction
+	if got != nil {
+		t.Errorf("invalid direction should return nil, got %v", got)
+	}
+}
+
+func TestExpandFastwalk_CaseInsensitive(t *testing.T) {
+	got := expandFastwalk("2N")
+	if len(got) != 2 {
+		t.Fatalf("expected 2 directions, got %v", got)
+	}
+}
+
+// ── expandHome ────────────────────────────────────────────────────────────────
+
+func TestExpandHome_NoTilde(t *testing.T) {
+	got := expandHome("/absolute/path")
+	if got != "/absolute/path" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestExpandHome_WithTilde(t *testing.T) {
+	got := expandHome("~/scripts/file.gs")
+	if got == "~/scripts/file.gs" {
+		t.Error("tilde should be expanded")
+	}
+	if strings.HasPrefix(got, "~/") {
+		t.Errorf("expected tilde expansion, still has ~/, got %q", got)
+	}
+}
+
+func TestExpandHome_TildeOnly(t *testing.T) {
+	got := expandHome("~")
+	// ~ alone should expand to home dir (empty path suffix)
+	if got == "~" {
+		// if UserHomeDir fails this may be unchanged, acceptable
+		t.Log("tilde-only stayed as ~, UserHomeDir may have failed")
+	}
+}
+
+// ── resolveScriptPath ─────────────────────────────────────────────────────────
+
+func TestResolveScriptPath_Absolute(t *testing.T) {
+	import_path := `C:\foo\path.gs`
+	got := resolveScriptPath(import_path)
+	if got != import_path {
+		t.Errorf("absolute path should be unchanged, got %q", got)
+	}
+}
+
+func TestResolveScriptPath_Tilde(t *testing.T) {
+	got := resolveScriptPath("~/scripts/file.gs")
+	if strings.HasPrefix(got, "~/") {
+		t.Errorf("tilde should be expanded, got %q", got)
+	}
+}
+
+func TestResolveScriptPath_Relative(t *testing.T) {
+	got := resolveScriptPath("startup.gs")
+	if got == "startup.gs" {
+		t.Error("relative path should be resolved to scripts/ folder")
+	}
+	if !strings.HasSuffix(got, "startup.gs") {
+		t.Errorf("relative path should end with filename, got %q", got)
+	}
+}
+
+// ── Session variable/alias/trigger methods ────────────────────────────────────
+
+func TestSession_SetGetVariable(t *testing.T) {
+	s, _ := newTestSession()
+	s.SetVariable("hp", "100")
+	v, ok := s.GetVariable("hp")
+	if !ok || v != "100" {
+		t.Errorf("expected hp=100, got %q ok=%v", v, ok)
+	}
+}
+
+func TestSession_ExpandVars(t *testing.T) {
+	s, _ := newTestSession()
+	s.SetVariable("name", "world")
+	got := s.ExpandVars("hello $name")
+	if got != "hello world" {
+		t.Errorf("got %q", got)
+	}
+}
+
+func TestSession_AddRemoveAlias(t *testing.T) {
+	s, _ := newTestSession()
+	s.AddAlias("n", "north")
+	_, ok := s.ExpandAlias("n")
+	if !ok {
+		t.Error("expected alias n to exist")
+	}
+	s.RemoveAlias("n")
+	_, ok = s.ExpandAlias("n")
+	if ok {
+		t.Error("expected alias n to be removed")
+	}
+}
+
+func TestSession_ListAliases_None(t *testing.T) {
+	s, _ := newTestSession()
+	got := s.ListAliases()
+	if !strings.Contains(got, "none") {
+		t.Errorf("expected 'none' in output, got %q", got)
+	}
+}
+
+func TestSession_ListAliases_Some(t *testing.T) {
+	s, _ := newTestSession()
+	s.AddAlias("n", "north")
+	got := s.ListAliases()
+	if !strings.Contains(got, "n") {
+		t.Errorf("expected alias in output, got %q", got)
+	}
+}
+
+func TestSession_AddRemoveTrigger(t *testing.T) {
+	s, _ := newTestSession()
+	err := s.AddTrigger("You * damage", "echo ouch", 0)
+	if err != nil {
+		t.Fatalf("AddTrigger error: %v", err)
+	}
+	s.RemoveTrigger("You * damage")
+}
+
+func TestSession_AddRawTrigger(t *testing.T) {
+	s, _ := newTestSession()
+	err := s.AddRawTrigger(`^You deal \d+`, "echo ouch", 0)
+	if err != nil {
+		t.Fatalf("AddRawTrigger error: %v", err)
+	}
+}
+
+func TestSession_ListTriggers_None(t *testing.T) {
+	s, _ := newTestSession()
+	got := s.ListTriggers()
+	if !strings.Contains(got, "none") {
+		t.Errorf("expected 'none', got %q", got)
+	}
+}
+
+func TestSession_ListTriggers_Some(t *testing.T) {
+	s, _ := newTestSession()
+	s.AddTrigger("You * damage", "echo ouch", 0)
+	got := s.ListTriggers()
+	if !strings.Contains(got, "You * damage") {
+		t.Errorf("expected trigger in output, got %q", got)
+	}
+}
+
+func TestSession_AddRemoveHighlight(t *testing.T) {
+	s, _ := newTestSession()
+	err := s.AddHighlight("You *", "red")
+	if err != nil {
+		t.Fatalf("AddHighlight error: %v", err)
+	}
+	s.RemoveHighlight("You *")
+}
+
+func TestSession_ListHighlights_None(t *testing.T) {
+	s, _ := newTestSession()
+	got := s.ListHighlights()
+	if !strings.Contains(got, "none") {
+		t.Errorf("expected 'none', got %q", got)
+	}
+}
+
+func TestSession_ListHighlights_Some(t *testing.T) {
+	s, _ := newTestSession()
+	s.AddHighlight("You *", "red")
+	got := s.ListHighlights()
+	if !strings.Contains(got, "You *") {
+		t.Errorf("expected highlight in output, got %q", got)
+	}
+}
+
+func TestSession_ListVariables_None(t *testing.T) {
+	s, _ := newTestSession()
+	got := s.ListVariables()
+	if !strings.Contains(got, "none") {
+		t.Errorf("expected 'none', got %q", got)
+	}
+}
+
+func TestSession_ListVariables_Some(t *testing.T) {
+	s, _ := newTestSession()
+	s.SetVariable("hp", "100")
+	got := s.ListVariables()
+	if !strings.Contains(got, "hp") {
+		t.Errorf("expected hp in output, got %q", got)
+	}
+}
+
+// ── List operations ───────────────────────────────────────────────────────────
+
+func TestSession_ListOps(t *testing.T) {
+	s, _ := newTestSession()
+	s.CreateList("dirs")
+	s.ListAdd("dirs", "north")
+	s.ListAdd("dirs", "south")
+	if s.ListSize("dirs") != 2 {
+		t.Errorf("expected size 2, got %d", s.ListSize("dirs"))
+	}
+	items := s.ListItems("dirs")
+	if len(items) != 2 || items[0] != "north" {
+		t.Errorf("unexpected items: %v", items)
+	}
+	s.ListRemove("dirs", "north")
+	if s.ListSize("dirs") != 1 {
+		t.Errorf("expected size 1 after remove, got %d", s.ListSize("dirs"))
+	}
+	s.ListClear("dirs")
+	if s.ListSize("dirs") != 0 {
+		t.Error("expected empty list after clear")
+	}
+}
+
+// ── Path operations ───────────────────────────────────────────────────────────
+
+func TestSession_PathLoadStatus(t *testing.T) {
+	s, _ := newTestSession()
+	s.PathLoad([]string{"north", "south", "east"})
+	pos, total := s.PathStatus()
+	if pos != 0 || total != 3 {
+		t.Errorf("expected 0/3, got %d/%d", pos, total)
+	}
+}
+
+func TestSession_PathReset(t *testing.T) {
+	s, _ := newTestSession()
+	s.PathLoad([]string{"north", "south"})
+	s.pathPos = 2
+	s.PathReset()
+	pos, _ := s.PathStatus()
+	if pos != 0 {
+		t.Errorf("expected pos=0, got %d", pos)
+	}
+}
+
+func TestSession_PathClear(t *testing.T) {
+	s, _ := newTestSession()
+	s.PathLoad([]string{"north"})
+	s.PathClear()
+	_, total := s.PathStatus()
+	if total != 0 {
+		t.Errorf("expected total=0 after clear, got %d", total)
+	}
+}
+
+func TestSession_PathOnEnd(t *testing.T) {
+	s, _ := newTestSession()
+	s.PathOnEnd("echo done")
+	if s.pathEndAction != "echo done" {
+		t.Errorf("expected echo done, got %q", s.pathEndAction)
+	}
+}
+
+// ── Bind operations ───────────────────────────────────────────────────────────
+
+func TestSession_AddBind_Valid(t *testing.T) {
+	s, _ := newTestSession()
+	err := s.AddBind("kp1", "north")
+	if err != nil {
+		t.Errorf("unexpected error: %v", err)
+	}
+}
+
+func TestSession_AddBind_Invalid(t *testing.T) {
+	s, _ := newTestSession()
+	err := s.AddBind("invalid_key", "north")
+	if err == nil {
+		t.Error("expected error for invalid key")
+	}
+}
+
+func TestSession_RemoveBind(t *testing.T) {
+	s, _ := newTestSession()
+	s.AddBind("kp1", "north")
+	s.RemoveBind("kp1")
+}
+
+func TestSession_ListBinds_None(t *testing.T) {
+	s, _ := newTestSession()
+	got := s.ListBinds()
+	if !strings.Contains(got, "none") {
+		t.Errorf("expected 'none', got %q", got)
+	}
+}
+
+func TestSession_ListBinds_Some(t *testing.T) {
+	s, _ := newTestSession()
+	s.AddBind("kp1", "north")
+	got := s.ListBinds()
+	if !strings.Contains(got, "kp1") {
+		t.Errorf("expected kp1 in output, got %q", got)
+	}
+}
+
+// ── SetGag / SetRepeatEnter / SetTrace ────────────────────────────────────────
+
+func TestSession_SetGag(t *testing.T) {
+	s, _ := newTestSession()
+	s.SetGag(true)
+	if !s.gag {
+		t.Error("expected gag=true")
+	}
+	s.SetGag(false)
+	if s.gag {
+		t.Error("expected gag=false")
+	}
+}
+
+func TestSession_SetRepeatEnter(t *testing.T) {
+	s, out := newTestSession()
+	s.SetRepeatEnter(true)
+	if !s.repeatEnter {
+		t.Error("expected repeatEnter=true")
+	}
+	hasOn := false
+	for _, o := range *out {
+		if strings.Contains(o, "on") {
+			hasOn = true
+		}
+	}
+	if !hasOn {
+		t.Error("expected output for repeat enter on")
+	}
+}
+
+func TestSession_SetTrace(t *testing.T) {
+	s, _ := newTestSession()
+	s.SetTrace(true)
+	if !s.trace {
+		t.Error("expected trace=true")
+	}
+	s.SetTrace(false)
+	if s.trace {
+		t.Error("expected trace=false")
+	}
+}
+
+// ── Reset ─────────────────────────────────────────────────────────────────────
+
+func TestSession_Reset(t *testing.T) {
+	s, _ := newTestSession()
+	s.AddAlias("n", "north")
+	s.SetVariable("hp", "100")
+	s.SetGag(true)
+	s.Reset()
+	if s.gag {
+		t.Error("expected gag=false after reset")
+	}
+	if _, ok := s.GetVariable("hp"); ok {
+		t.Error("expected variables cleared after reset")
+	}
+	if _, ok := s.ExpandAlias("n"); ok {
+		t.Error("expected aliases cleared after reset")
+	}
+}
+
+func TestSession_Reset_ClearsRepeatEnter(t *testing.T) {
+	s, out := newTestSession()
+	s.repeatEnter = true
+	s.Reset()
+	if s.repeatEnter {
+		t.Error("expected repeatEnter=false after reset")
+	}
+	_ = out
+}
+
+// ── Echo / Bell ───────────────────────────────────────────────────────────────
+
+func TestSession_Mapper(t *testing.T) {
+	s, _ := newTestSession()
+	m := s.Mapper()
+	if m != nil {
+		t.Error("expected nil mapper (none passed to New)")
+	}
+}
+
+// ── processLine / handleLine (require non-nil mapper) ────────────────────────
+
+func TestProcessLine_OutputsLine(t *testing.T) {
+	s, out := newFullSession()
+	s.processLine("You have arrived.")
+	if len(*out) == 0 {
+		t.Error("expected line to be output")
+	}
+}
+
+func TestProcessLine_GagSuppresses(t *testing.T) {
+	s, out := newFullSession()
+	s.gag = true
+	s.processLine("You have arrived.")
+	for _, o := range *out {
+		if o == "You have arrived." {
+			t.Error("gagged line should not appear in output")
+		}
+	}
+}
+
+func TestProcessLine_PasswordDetection(t *testing.T) {
+	s, out := newFullSession()
+	s.processLine("Enter Password:")
+	found := false
+	for _, o := range *out {
+		if strings.Contains(o, "ECHO_OFF") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("expected ECHO_OFF signal on password prompt")
+	}
+	if !s.echoOff {
+		t.Error("expected echoOff=true after password prompt")
+	}
+}
+
+func TestHandleLine_BlankLine(t *testing.T) {
+	s, _ := newFullSession()
+	s.handleLine("") // should not panic
+}
+
+func TestHandleLine_Normal(t *testing.T) {
+	s, out := newFullSession()
+	s.handleLine("You stand up.")
+	if len(*out) == 0 {
+		t.Error("expected output from handleLine")
+	}
+}
+
+func TestHandleLine_ReflowBuffer(t *testing.T) {
+	s, _ := newFullSession()
+	line80 := strings.Repeat("a", 80)
+	s.handleLine(line80)
+	if s.reflowBuf == "" {
+		t.Error("expected reflow buffer to hold 80-char line ending in letter")
+	}
+	s.handleLine("continuation")
+	if s.reflowBuf != "" {
+		t.Error("expected reflow buffer to be flushed after continuation")
+	}
+}
+
+func TestHandleLine_BlankFlushesBuffer(t *testing.T) {
+	s, out := newFullSession()
+	s.reflowBuf = "buffered text"
+	s.handleLine("")
+	// Buffer should be flushed and output
+	if s.reflowBuf != "" {
+		t.Error("expected buffer flushed on blank line")
+	}
+	_ = out
+}
+
+// ── Input ─────────────────────────────────────────────────────────────────────
+
+func TestInput_ScriptCommand(t *testing.T) {
+	s, out := newTestSession()
+	s.Input("@echo hello")
+	hasFired := false
+	for _, o := range *out {
+		if o == "hello" {
+			hasFired = true
+		}
+	}
+	if !hasFired {
+		t.Errorf("expected 'hello' echoed, got %v", *out)
+	}
+}
+
+func TestInput_SetsLastVar(t *testing.T) {
+	s, _ := newTestSession()
+	// Use @ command so Send is not called (conn is nil)
+	s.Input("@echo something")
+	// "_last" should NOT be set for @ commands
+	if _, ok := s.GetVariable("_last"); ok {
+		t.Error("expected _last not set for @ commands")
+	}
+}
+
+func TestInput_EchoOff_NotSetLast(t *testing.T) {
+	s, _ := newTestSession()
+	s.echoOff = true
+	s.Input("@echo password")
+	if _, ok := s.GetVariable("_last"); ok {
+		t.Error("expected _last not set when echoOff is true")
+	}
+}
+
+// ── TryLoadScript ─────────────────────────────────────────────────────────────
+
+func TestTryLoadScript_NotFound(t *testing.T) {
+	s, out := newTestSession()
+	s.TryLoadScript("/nonexistent/path/startup.gs")
+	hasWarning := false
+	for _, o := range *out {
+		if strings.Contains(o, "warning") || strings.Contains(o, "could not be loaded") {
+			hasWarning = true
+		}
+	}
+	if !hasWarning {
+		t.Errorf("expected warning output for missing script, got %v", *out)
+	}
+}
+
+func TestTryLoadScript_ValidScript(t *testing.T) {
+	s, out := newTestSession()
+	f, err := os.CreateTemp("", "golem-test-*.gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	f.WriteString("@echo loaded")
+	f.Close()
+	s.TryLoadScript(f.Name())
+	hasLoaded := false
+	for _, o := range *out {
+		if o == "loaded" {
+			hasLoaded = true
+		}
+	}
+	if !hasLoaded {
+		t.Errorf("expected 'loaded' output from script, got %v", *out)
+	}
+}
+
+// ── AppendFile / ReadFile ─────────────────────────────────────────────────────
+
+func TestAppendFile_WritesContent(t *testing.T) {
+	s, _ := newTestSession()
+	f, err := os.CreateTemp("", "golem-append-*.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	f.Close()
+	if err := s.AppendFile(f.Name(), "hello world"); err != nil {
+		t.Fatalf("AppendFile error: %v", err)
+	}
+	data, _ := os.ReadFile(f.Name())
+	if !strings.Contains(string(data), "hello world") {
+		t.Errorf("expected 'hello world' in file, got %q", data)
+	}
+}
+
+func TestAppendFile_BadPath(t *testing.T) {
+	s, _ := newTestSession()
+	err := s.AppendFile("/nonexistent/dir/file.txt", "text")
+	if err == nil {
+		t.Error("expected error for bad path")
+	}
+}
+
+func TestReadFile_ValidScript(t *testing.T) {
+	s, out := newTestSession()
+	f, err := os.CreateTemp("", "golem-read-*.gs")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.Remove(f.Name())
+	f.WriteString("@echo from-file")
+	f.Close()
+	if err := s.ReadFile(f.Name()); err != nil {
+		t.Fatalf("ReadFile error: %v", err)
+	}
+	hasOutput := false
+	for _, o := range *out {
+		if o == "from-file" {
+			hasOutput = true
+		}
+	}
+	if !hasOutput {
+		t.Errorf("expected 'from-file' output, got %v", *out)
+	}
+}
+
+func TestReadFile_NotFound(t *testing.T) {
+	s, _ := newTestSession()
+	err := s.ReadFile("/nonexistent/file.gs")
+	if err == nil {
+		t.Error("expected error for missing file")
+	}
+}
+
+func TestSession_Echo(t *testing.T) {
+	s, out := newTestSession()
+	s.Echo("hello")
+	if len(*out) == 0 || (*out)[0] != "hello" {
+		t.Errorf("expected hello in output, got %v", *out)
+	}
+}
+
+func TestSession_Bell(t *testing.T) {
+	s, out := newTestSession()
+	s.Bell("chime")
+	if len(*out) == 0 || !strings.Contains((*out)[0], "chime") {
+		t.Errorf("expected bell output, got %v", *out)
+	}
+}
+
+// ── TriggerBind ───────────────────────────────────────────────────────────────
+
+func TestSession_TriggerBind_NotFound(t *testing.T) {
+	s, _ := newTestSession()
+	s.TriggerBind("kp1") // no bind defined — should not panic
+}
+
+func TestSession_TriggerBind_Fires(t *testing.T) {
+	s, out := newTestSession()
+	s.AddBind("kp1", "north")
+	// The action "north" is not a script command, so it will be sent to conn.Send
+	// which will panic since conn is nil. Use a script command instead.
+	s.binds.Set("kp1", "@echo fired")
+	s.TriggerBind("kp1")
+	hasFired := false
+	for _, o := range *out {
+		if o == "fired" {
+			hasFired = true
+		}
+	}
+	if !hasFired {
+		t.Errorf("expected 'fired' in output, got %v", *out)
+	}
+}
+
+// ── PathWalk ──────────────────────────────────────────────────────────────────
+
+func TestSession_PathWalk_Empty(t *testing.T) {
+	s, out := newTestSession()
+	err := s.PathWalk()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	// should output "end of path"
+	hasMsg := false
+	for _, o := range *out {
+		if strings.Contains(o, "end of path") {
+			hasMsg = true
+		}
+	}
+	if !hasMsg {
+		t.Errorf("expected end-of-path message, got %v", *out)
+	}
+}
+
+func TestSession_PathWalk_WithEndAction(t *testing.T) {
+	s, out := newTestSession()
+	s.PathOnEnd("@echo done")
+	err := s.PathWalk()
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	hasDone := false
+	for _, o := range *out {
+		if o == "done" {
+			hasDone = true
+		}
+	}
+	if !hasDone {
+		t.Errorf("expected 'done' output, got %v", *out)
+	}
+}

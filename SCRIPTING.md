@@ -1,0 +1,506 @@
+# golem Scripting Reference
+
+Script files use the `.gs` extension. Commands are bare keywords — no prefix needed.
+For interactive use at the MUD prompt, prefix commands with `@` (e.g. `@alias heal { quaff healing }`).
+
+---
+
+## Comments
+
+```
+// This is a comment
+```
+
+---
+
+## Variables
+
+```
+var name = value
+var name = { value with spaces }
+var name              // show current value
+var                   // show all variables
+```
+
+Variables expand anywhere with `$name` or `${name}`:
+```
+var weapon = spellsword
+echo My weapon is $weapon
+get $weapon backpack
+```
+
+### Built-in variables
+
+| Variable | Value |
+|----------|-------|
+| `$_last` | The last command you typed at the prompt (updated automatically; excludes `@` script commands) |
+
+Useful for repeating the last command from a keybind:
+```
+bind kp5 { $_last }
+```
+
+---
+
+## Aliases
+
+Aliases expand when you type the command name at the prompt.
+`$1`–`$9` are positional arguments; `$0` is all arguments joined.
+
+```
+alias heal { quaff healing }
+alias rep  { remove $1; repair $1; wear $1 }
+alias gi   { get $1 corpse }
+
+unalias heal
+alias              // show all aliases (or: @show aliases)
+```
+
+Example usage: typing `rep shield` runs `remove shield; repair shield; wear shield`.
+
+Multi-line bodies use a block — `} else {` must be on the same line as the closing `}`:
+
+```
+alias attack {
+    if $in_combat == 0 {
+        echo Not in combat!
+    } else {
+        cast 'magic missile'
+        bash $enemy
+    }
+}
+```
+
+---
+
+## Triggers
+
+Triggers fire automatically when the server sends matching text.
+Use `*` as a wildcard; captures become `$1`, `$2`, etc. in the body. `$0` is the full match.
+`^` and `$` anchor to line start/end.
+
+```
+trigger { You feel rested and ready. } {
+    cast 'haste'
+}
+
+trigger { ^* sends you sprawling.$ } {
+    stand
+}
+
+trigger { You receive * experience points. } {
+    get all corpse
+}
+
+trigger { * hits you for * damage. } {
+    echo $1 hit me for $2 damage!
+} 5                    // optional priority (higher fires first)
+
+untrigger { You feel rested and ready. }
+trigger                // show all triggers
+```
+
+### Regex triggers
+
+Add the `regex` keyword to use a full [regexp2](https://github.com/dlclark/regexp2) pattern
+(.NET-compatible syntax) instead of glob wildcards. Capture groups become `$1`, `$2`, etc.
+
+```
+trigger regex { ^([A-Z][a-zA-Z]+)\s+- } {
+    echo Player spotted: $1
+}
+
+trigger regex { ^(\w+) hits you for (\d+) damage\.$  } {
+    echo $1 hit me for $2!
+}
+```
+
+Use regex when glob wildcards are too broad. For example, `^* - *` would match MOTD bullet
+points like `| - New feature`, while `^([A-Z][a-zA-Z]+)\s+-` only matches lines starting
+with a capitalized word (player names).
+
+`untrigger` works the same way for both — pass the exact pattern string:
+```
+untrigger { ^([A-Z][a-zA-Z]+)\s+- }
+```
+
+---
+
+## Control Flow
+
+`else` and `elseif` must appear on the same line as the closing `}`.
+
+```
+if $counter == 0 {
+    echo Starting fresh.
+} elseif $counter < 10 {
+    echo Getting there: $counter
+} else {
+    echo Done!
+}
+```
+
+Supported operators: `==`, `!=`, `<`, `>`, `<=`, `>=`
+
+String comparison works too:
+```
+if $mode == aggressive {
+    echo Aggressive mode active.
+}
+```
+
+---
+
+## Math
+
+```
+math counter = $counter + 1
+math damage  = $base * 2 + $bonus
+math percent = ($hp / $maxhp) * 100
+```
+
+Operators: `+`, `-`, `*`, `/`, `%` (modulo). Parentheses supported.
+Result is stored as an integer when there is no fractional part.
+
+---
+
+## Lists
+
+Lists are ordered arrays, separate from scalar variables.
+
+```
+list buffs create
+list buffs add { cast 'shield' }
+list buffs add { cast 'haste' }
+list buffs add { cast 'stoneskin' }
+list buffs remove { cast 'haste' }       // remove first matching item
+list buffs size count                // stores size in $count
+list buffs clear
+list buffs                           // show contents
+```
+
+Iterate with `foreach`:
+
+```
+foreach $buffs spell {
+    echo Casting: $spell
+    $spell
+}
+```
+
+Use `break` to exit the loop early:
+
+```
+foreach $buffs spell {
+    if $spell == stop {
+        break
+    }
+    $spell
+}
+```
+
+`break` also works inside `repeat`.
+
+---
+
+## Highlights
+
+Color-match lines from the server. Pattern syntax is the same as triggers (`*` wildcard, `^`/`$` anchors). Color comes first, pattern second.
+
+```
+highlight { red } { * sends you sprawling. }
+highlight { bred } { ^* deals you a critical blow!$ }
+highlight { byellow } { * resists your * spell! }
+highlight { bmagenta } { You feel your health draining! }
+
+unhighlight { * sends you sprawling. }
+highlight                                // show all highlights
+```
+
+**Colors:** `black red green yellow blue magenta cyan white`
+and their bright variants: `bblack bred bgreen byellow bblue bmagenta bcyan bwhite`
+
+**Blink** can be combined with any color, or used alone:
+
+```
+highlight { blink bred } { You fall flat on your ass. }
+highlight { blink byellow } { You feel more competent in your * ability. }
+highlight { blink } { *** URGENT *** }
+```
+
+---
+
+## Keybinds
+
+Bind keys to script actions. The action body runs exactly like an alias or trigger body.
+
+```
+bind kp8 { n }          // numpad 8 → north
+bind kp2 { s }          // numpad 2 → south
+bind kp6 { e }          // numpad 6 → east
+bind kp4 { w }          // numpad 4 → west
+bind kp9 { u }          // numpad 9 → up
+bind kp3 { d }          // numpad 3 → down
+bind kp7 { recall }
+bind kp1 { flee }
+bind kp5 { look }
+bind kp+ { cast 'fireball' }
+bind kp- { get all corpse }
+bind kp0 { scan }
+bind kp* { inventory }
+bind kp. { flee }
+
+bind f1  { cast 'magic missile' }
+bind f5  { quaff healing }
+
+bind alt+h { quaff healing }
+bind alt+a { bash $target }
+
+unbind kp1            // remove a binding
+bind                  // show all bindings
+```
+
+**Repeat last command** — bind a key to re-send whatever you typed most recently:
+```
+bind kp5 { $_last }
+```
+
+**Numpad:** `kp0`–`kp9`, `kp.`, `kp+`, `kp-`, `kp*`, `kp/`
+
+**Function keys:** `f1`–`f12`
+
+**Special keys:** `home`, `end`, `ins`, `del`, `printscreen`
+
+**Alt combos:** `alt+` followed by any of the above, or `alt+a`–`alt+z` / `alt+0`–`alt+9`
+
+The action body can contain any script commands, including variables and conditionals:
+
+```
+bind kp5 {
+    if $in_combat == 1 {
+        bash $target
+    } else {
+        look
+    }
+}
+```
+
+> **Note:** Binding `home`, `end`, `ins`, or `del` overrides their normal input-field behaviour
+> (cursor movement / character deletion) for as long as the bind is active.
+
+---
+
+## Repeat
+
+Run a block a fixed number of times.
+
+```
+repeat 5 { cast 'magic missile' }
+
+repeat 3 {
+    shoot arrow
+    wait 1
+}
+```
+
+The count can be a variable:
+```
+var arrows = 4
+repeat $arrows { shoot arrow }
+```
+
+**Shorthand at the prompt** — prefix with `#count` to repeat any command without `@repeat`:
+
+```
+#5 quaff healing        // quaff healing 5 times
+#10 shoot arrow         // shoot arrow 10 times
+#3 cast 'fireball'      // cast fireball 3 times
+```
+
+This works at the prompt only. Inside scripts, use the full `repeat N { ... }` form.
+
+---
+
+## Gag
+
+Suppress server output from being displayed while triggers still fire normally.
+Useful for sending probe commands whose output you only want to process silently.
+
+```
+gag on     // hide server lines from the terminal
+gag off    // restore normal display
+```
+
+Example — silently check room contents and react via trigger:
+
+```
+trigger { ^A wandering merchant is here.$ } {
+    gag off
+    var merchant_here = 1
+}
+trigger { ^\[Exits: } {
+    gag off
+}
+gag on
+look
+```
+
+---
+
+## Path
+
+Load an ordered list of commands and walk through them one step at a time.
+Pairs naturally with a timer to auto-advance when a room is clear.
+
+```
+path load { n;n;e;s;w;s }
+path walk               // execute next step (call from a timer or trigger)
+path reset              // go back to step 1 without clearing
+path clear              // clear path, position, and end action
+path onend { body }     // action to run when the last step is reached
+path                    // show current position / total steps
+```
+
+Each `path walk` call executes exactly one step. When the path is exhausted the
+`onend` action fires once (or `[path] end of path` is echoed if no action is set).
+
+---
+
+## Timers & Delays
+
+```
+timer a_timer { n } 3              // run 'n' every 3 seconds
+untimer a_timer                    // stop it
+
+delay 5 { do something }                  // run once after 5 seconds
+```
+
+---
+
+## Bell
+
+Plays an alert sound. With no argument it uses the sound configured in Settings.
+
+```
+bell                    // play configured default
+bell ping               // sonar ping
+bell alert              // siren (two-cycle sweep)
+bell chime              // two-note ascending chime
+bell blip               // short subtle blip
+bell bell               // warm bell tone
+bell none               // silence (suppress)
+```
+
+Useful in triggers to get your attention:
+
+```
+trigger { You are hungry. } {
+    bell chime
+    echo -- EAT SOMETHING --
+}
+
+trigger { * nearly kills you! } {
+    bell alert
+    flee
+}
+```
+
+The default bell sound is set in the **Settings (⚙) dialog** and applies to bare `bell` calls. Named sounds always play that specific tone regardless of the setting.
+
+---
+
+## Fastwalk
+
+Type a compact direction string to move multiple rooms at once. The format is an
+**optional count followed by a direction** — no spaces. At least one digit is required
+(to avoid matching ordinary MUD words).
+
+```
+3n          // north 3 times
+2s4e        // south 2, east 4
+7e10n2e7n   // east 7, north 10, east 2, north 7
+2u1d        // up 2, down 1
+2ne1sw      // northeast 2, southwest 1
+s           // NOT fastwalk — no digit, sent as-is
+```
+
+Supported directions: `n` `s` `e` `w` `u` `d`
+
+Fastwalk strings work anywhere you can type a direction — prompt, aliases, and
+trigger actions. Each direction is sent to the MUD as a separate command.
+
+---
+
+## Miscellaneous
+
+```
+echo Hello, $name!                  // print to screen (no send)
+send { kill wolf }                  // send text to MUD explicitly
+read combat.gs                      // load and run another script file
+show aliases                        // show aliases / triggers / variables
+show triggers
+show vars
+```
+
+---
+
+## Loading Scripts
+
+Scripts can be loaded three ways:
+
+**Settings** — set a startup script path in the Settings (⚙) dialog.
+It loads automatically every time you connect.
+
+**In-game** — type `@read myfile.gs` at any time while connected.
+
+**From another script** — use the `read` command:
+```
+read combat.gs
+read movement.gs
+```
+
+### Path resolution
+
+Scripts live in a `scripts\` folder next to the golem executable:
+
+```
+C:\golem\
+  golem.exe
+  scripts\
+    init.gs
+    combat.gs
+    movement.gs
+```
+
+| Path form              | Resolves to                          |
+|------------------------|--------------------------------------|
+| `init.gs`              | `<install dir>\scripts\init.gs`      |
+| `combat\spells.gs`     | `<install dir>\scripts\combat\spells.gs` |
+| `~/myfile.gs`          | `C:\Users\you\myfile.gs`             |
+| `C:\custom\x.gs`       | `C:\custom\x.gs` (unchanged)         |
+
+Bare and relative paths always anchor to the `scripts\` folder next to the exe,
+so the installation is fully self-contained regardless of where golem is launched from.
+
+---
+
+## Quick Conversion from TinTin++
+
+| TinTin++                    | golem                              |
+|-----------------------------|------------------------------------|
+| `#nop comment`              | `// comment`                       |
+| `#alias {rep} {body}`       | `alias rep { body }`               |
+| `#action {pattern} {body}`  | `trigger { pattern } { body }`     |
+| `#var {name} {value}`       | `var name = value`                 |
+| `#math {x} {expr}`          | `math x = expr`                    |
+| `#if {cond} {a} {b}`        | `if cond { a } else { b }`         |
+| `#tick {name} {body} {sec}` | `timer name { body } sec`          |
+| `#untick name`              | `untimer name`                     |
+| `#delay {sec} {body}`       | `delay sec { body }`               |
+| `#showme text`              | `echo text`                        |
+| `#5 command`                | `#5 command` ✓ (works natively)    |
+| `%1 %2` in alias body       | `$1 $2`                            |
+| `%0` (full match)           | `$0`                               |
+| `%*` wildcard in pattern    | `*`                                |
+| `#read file`                | `read file`                        |
+| `#macro {\eO*} {body}`      | `bind kp* { body }`                |

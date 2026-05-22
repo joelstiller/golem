@@ -1,0 +1,25 @@
+{
+  "name": "vscode-golem-gs",
+  "displayName": "Golem Script (.gs)",
+  "description": "Syntax highlighting for Golem MUD client script files",
+  "version": "0.1.0",
+  "publisher": "golem",
+  "engines": { "vscode": "^1.70.0" },
+  "contributes": {
+    "languages": [
+      {
+        "id": "golem-gs",
+        "aliases": ["Golem Script", "gs"],
+        "extensions": [".gs"],
+        "configuration": "./language-configuration.json"
+      }
+    ],
+    "grammars": [
+      {
+        "language": "golem-gs",
+        "scopeName": "source.golem-gs",
+        "path": "./syntaxes/golem-gs.tmLanguage.json"
+      }
+    ]
+  }
+}

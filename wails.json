@@ -1,0 +1,19 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "golem",
+  "outputfilename": "golem",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "info": {
+    "productName": "golem",
+    "productVersion": "1.0.0",
+    "productIdentifier": "com.joelstiller.golem",
+    "copyright": "Joel Stiller"
+  },
+  "author": {
+    "name": "Joel Stiller",
+    "email": "joelstiller@gmail.com"
+  }
+}

@@ -5,6 +5,7 @@ import "strings"
 // Env is the interface the evaluator uses to interact with the session.
 type Env interface {
 	Send(text string) error
+	SendRaw(text string) error
 	Echo(text string)
 	Bell(sound string)
 	SetVariable(name, value string)
@@ -61,6 +62,11 @@ func (e *Evaluator) Run(input string, env Env) error {
 	input = strings.TrimSpace(input)
 	if input == "" {
 		return env.Send("")
+	}
+	// Backtick prefix: send the rest of the line to the server exactly as typed —
+	// no semicolon splitting, no alias/variable expansion, no fastwalk.
+	if strings.HasPrefix(input, "`") {
+		return env.SendRaw(input[1:])
 	}
 	if strings.HasPrefix(input, "@") {
 		return e.RunBlock(strings.TrimSpace(input[1:]), env)

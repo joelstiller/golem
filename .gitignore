@@ -1,5 +1,5 @@
-# Build output — exe and all runtime data (logs, scripts, maps, user config)
-build/bin/
+# Build output and Wails assets — exe, runtime data (logs, scripts, maps, user config), icons, manifest
+build/
 
 # Frontend
 frontend/node_modules/

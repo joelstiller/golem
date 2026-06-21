@@ -321,6 +321,24 @@ This works at the prompt only. Inside scripts, use the full `repeat N { ... }` f
 
 ---
 
+## Literal send
+
+Normally a line typed at the prompt is processed before being sent: `;` splits it
+into separate commands, aliases expand, and `$vars` are substituted. To send a line
+to the MUD **exactly as typed**, prefix it with a backtick `` ` ``:
+
+```
+`say meet me at the gate; bring 500 gold and $50 cash
+```
+
+Everything after the backtick is sent verbatim — no `;` splitting, no alias
+expansion, no `$var` substitution, no fastwalk. Use it for chat, passwords, or any
+text that happens to contain `;` or `$`.
+
+This works at the prompt only.
+
+---
+
 ## Gag
 
 Suppress server output from being displayed while triggers still fire normally.

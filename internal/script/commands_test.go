@@ -14,6 +14,7 @@ type mockEnv struct {
 func newMockEnv() *mockEnv { return &mockEnv{vars: map[string]string{}} }
 
 func (m *mockEnv) Send(text string) error          { m.sent = append(m.sent, text); return nil }
+func (m *mockEnv) SendRaw(text string) error       { m.sent = append(m.sent, text); return nil }
 func (m *mockEnv) Echo(text string)                {}
 func (m *mockEnv) Bell(sound string)               {}
 func (m *mockEnv) SetVariable(k, v string)         { m.vars[k] = v }

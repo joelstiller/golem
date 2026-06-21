@@ -248,6 +248,16 @@ func (s *Session) Send(text string) error {
 	return s.conn.Send(text)
 }
 
+// SendRaw sends text to the server exactly as given, bypassing fastwalk
+// expansion and mapper command tracking. Used by the backtick literal prefix
+// so lines containing ';' (or movement-like text) go through untouched.
+func (s *Session) SendRaw(text string) error {
+	if s.trace {
+		s.output("[→] " + text)
+	}
+	return s.conn.Send(text)
+}
+
 func (s *Session) SetTrace(on bool) {
 	s.trace = on
 	if on {

@@ -8,6 +8,7 @@ import (
 // richMockEnv tracks state for commands that read back stored data.
 type richMockEnv struct {
 	sent        []string
+	sentRaw     []string
 	echoed      []string
 	belled      []string
 	vars        map[string]string
@@ -43,6 +44,7 @@ func newRichEnv() *richMockEnv {
 }
 
 func (m *richMockEnv) Send(text string) error          { m.sent = append(m.sent, text); return nil }
+func (m *richMockEnv) SendRaw(text string) error       { m.sentRaw = append(m.sentRaw, text); return nil }
 func (m *richMockEnv) Echo(text string)                { m.echoed = append(m.echoed, text) }
 func (m *richMockEnv) Bell(sound string)               { m.belled = append(m.belled, sound) }
 func (m *richMockEnv) SetVariable(k, v string)         { m.vars[k] = v }
@@ -188,6 +190,20 @@ func TestRun_SemicolonSeparated(t *testing.T) {
 	e.Run("north; south; east", env)
 	if len(env.sent) != 3 {
 		t.Errorf("expected 3 sends, got %d: %v", len(env.sent), env.sent)
+	}
+}
+
+func TestRun_BacktickLiteral(t *testing.T) {
+	env := newRichEnv()
+	env.vars["foo"] = "bar"
+	e := NewEvaluator()
+	e.Run("`say hi; there $foo", env)
+	// Raw send: no semicolon split, no var expansion, exact text after the backtick.
+	if len(env.sentRaw) != 1 || env.sentRaw[0] != "say hi; there $foo" {
+		t.Errorf("expected one raw send 'say hi; there $foo', got %v", env.sentRaw)
+	}
+	if len(env.sent) != 0 {
+		t.Errorf("backtick line should not go through normal Send, got %v", env.sent)
 	}
 }
 

@@ -86,6 +86,7 @@ function showTerminal() {
   terminal.style.display = 'flex'
   output.innerHTML = ''
   autoScroll = true
+  clearPanes()
   requestAnimationFrame(() => inputField.focus())
 }
 
@@ -119,7 +120,117 @@ function appendLine(html) {
   if (autoScroll) output.scrollTop = output.scrollHeight
 }
 
+// ── Side windows ──────────────────────────────────────────────────
+// Scripts route lines here with `capture <name>` / `window <name> text`.
+// Panes stack vertically in a column to the right of the main terminal; the
+// column only exists while at least one pane is open.
+const sidePanes    = document.getElementById('side-panes')
+const sideSplitter = document.getElementById('side-splitter')
+const terminalBody = document.getElementById('terminal-body')
+const panes = new Map()   // name → { el, body, autoScroll }
+
+const SIDE_WIDTH_KEY = 'golem.sideWidth'
+const SIDE_MIN = 180, MAIN_MIN = 260
+
+function setSideWidth(px) {
+  const max = Math.max(SIDE_MIN, terminalBody.clientWidth - MAIN_MIN)
+  sidePanes.style.width = Math.min(Math.max(px, SIDE_MIN), max) + 'px'
+}
+
+function syncSideColumn() {
+  const show = panes.size > 0
+  const was = sidePanes.style.display !== 'none'
+  sidePanes.style.display = show ? 'flex' : 'none'
+  sideSplitter.style.display = show ? 'block' : 'none'
+  if (show && !was) {
+    const saved = parseInt(localStorage.getItem(SIDE_WIDTH_KEY))
+    setSideWidth(saved || Math.round(terminalBody.clientWidth * 0.4))
+  }
+  // The main pane just changed width and re-wrapped; stay pinned to the bottom.
+  if (show !== was && autoScroll) output.scrollTop = output.scrollHeight
+}
+
+function openPane(name) {
+  let pane = panes.get(name)
+  if (pane) return pane
+  const el = document.createElement('div')
+  el.className = 'side-pane'
+  const header = document.createElement('div')
+  header.className = 'side-pane-header'
+  const title = document.createElement('span')
+  title.className = 'side-pane-title'
+  title.textContent = name
+  const clearBtn = document.createElement('button')
+  clearBtn.className = 'icon-btn side-pane-btn'
+  clearBtn.title = 'Clear'
+  clearBtn.textContent = 'clear'
+  const closeBtn = document.createElement('button')
+  closeBtn.className = 'icon-btn side-pane-btn'
+  closeBtn.title = 'Close (reopens when a new line arrives)'
+  closeBtn.textContent = '\u2715'
+  header.append(title, clearBtn, closeBtn)
+  const body = document.createElement('div')
+  body.className = 'side-pane-body'
+  el.append(header, body)
+  sidePanes.appendChild(el)
+
+  pane = { el, body, autoScroll: true }
+  body.addEventListener('scroll', () => {
+    pane.autoScroll = body.scrollTop + body.clientHeight >= body.scrollHeight - 4
+  })
+  clearBtn.addEventListener('click', () => { body.innerHTML = ''; pane.autoScroll = true })
+  closeBtn.addEventListener('click', () => closePane(name))
+  panes.set(name, pane)
+  syncSideColumn()
+  return pane
+}
+
+function closePane(name) {
+  const pane = panes.get(name)
+  if (!pane) return
+  pane.el.remove()
+  panes.delete(name)
+  syncSideColumn()
+}
+
+function clearPanes() {
+  for (const name of [...panes.keys()]) closePane(name)
+}
+
+function appendPaneLine(name, html) {
+  const pane = openPane(name)
+  const div = document.createElement('div')
+  div.className = 'line'
+  div.innerHTML = html
+  pane.body.appendChild(div)
+  const limit = currentSettings ? currentSettings.scrollback_limit : 5000
+  while (pane.body.childElementCount > limit) pane.body.removeChild(pane.body.firstChild)
+  if (pane.autoScroll) pane.body.scrollTop = pane.body.scrollHeight
+}
+
+// Drag the divider to resize the side column.
+sideSplitter.addEventListener('mousedown', e => {
+  e.preventDefault()
+  document.body.classList.add('side-resizing')
+  const move = ev => setSideWidth(terminalBody.getBoundingClientRect().right - ev.clientX)
+  const up = () => {
+    document.body.classList.remove('side-resizing')
+    window.removeEventListener('mousemove', move)
+    window.removeEventListener('mouseup', up)
+    localStorage.setItem(SIDE_WIDTH_KEY, parseInt(sidePanes.style.width))
+    if (autoScroll) output.scrollTop = output.scrollHeight
+  }
+  window.addEventListener('mousemove', move)
+  window.addEventListener('mouseup', up)
+})
+window.addEventListener('resize', () => {
+  if (panes.size > 0) setSideWidth(parseInt(sidePanes.style.width) || SIDE_MIN)
+})
+
 // ── Wails events ──────────────────────────────────────────────────
+EventsOn('window_open',  name => openPane(name))
+EventsOn('window_close', name => closePane(name))
+EventsOn('window_line',  (name, html) => appendPaneLine(name, html))
 EventsOn('line', html => appendLine(html))
 EventsOn('info', text => appendLine('<span style="color:#55aaff">' + escapeHTML(text) + '</span>'))
 EventsOn('disconnect', reason => {

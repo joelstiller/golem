@@ -147,6 +147,9 @@ func (a *App) connectCore(opts connectOpts) string {
 	// lineState carries ANSI SGR state across line boundaries (servers may open a
 	// color before \n and close it on the next line, relying on terminal memory).
 	lineState := &ansiLineState{}
+	// Each side window carries its own colour state, for the same reason.
+	var winMu sync.Mutex
+	winStates := map[string]*ansiLineState{}
 
 	a.conn = tc
 	a.sess = session.New(tc, func(line string) {
@@ -178,6 +181,39 @@ func (a *App) connectCore(opts connectOpts) string {
 			runtime.EventsEmit(a.ctx, "bell", line[6:])
 		case strings.HasPrefix(line, "\x00REPEAT_ENTER:"):
 			runtime.EventsEmit(a.ctx, "repeat_enter", line[14:])
+		case strings.HasPrefix(line, session.WinOpenPrefix):
+			runtime.EventsEmit(a.ctx, "window_open", line[len(session.WinOpenPrefix):])
+		case strings.HasPrefix(line, session.WinClosePrefix):
+			name := line[len(session.WinClosePrefix):]
+			winMu.Lock()
+			delete(winStates, name)
+			winMu.Unlock()
+			runtime.EventsEmit(a.ctx, "window_close", name)
+		case strings.HasPrefix(line, session.WinLinePrefix):
+			name, text, ok := strings.Cut(line[len(session.WinLinePrefix):], "\x00")
+			if !ok {
+				return
+			}
+			if logFile != nil {
+				fmt.Fprintf(logFile, "[%s] %s\n", name, stripANSI(text))
+			}
+			a.mu.Lock()
+			raw := a.rawANSI
+			a.mu.Unlock()
+			var rendered string
+			if raw {
+				rendered = ansiToRaw(text)
+			} else {
+				winMu.Lock()
+				st := winStates[name]
+				if st == nil {
+					st = &ansiLineState{}
+					winStates[name] = st
+				}
+				rendered = ansiToHTML(text, st)
+				winMu.Unlock()
+			}
+			runtime.EventsEmit(a.ctx, "window_line", name, rendered)
 		default:
 			if logFile != nil {
 				fmt.Fprintln(logFile, stripANSI(line))

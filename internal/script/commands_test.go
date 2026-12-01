@@ -216,3 +216,8 @@ func TestEvalCond_Truthy(t *testing.T) {
 		}
 	}
 }
+
+func (m *mockEnv) WindowOpen(name string) error              { return nil }
+func (m *mockEnv) WindowClose(name string) error             { return nil }
+func (m *mockEnv) WindowWrite(name, text string) error       { return nil }
+func (m *mockEnv) CaptureLine(name string, keep bool) error  { return nil }

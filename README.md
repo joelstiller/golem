@@ -28,14 +28,40 @@ All data files (settings, characters, logs, scripts, maps) are stored next to th
 
 ---
 
+### Linux — prebuilt binary
+
+1. Download `golem-vX.Y.Z-linux-amd64.tar.gz` from the [Releases](../../releases) page.
+2. Extract it somewhere you can write to, such as your home directory:
+   ```sh
+   tar xzf golem-v*-linux-amd64.tar.gz
+   ```
+3. Run it:
+   ```sh
+   cd golem-v*-linux-amd64 && ./golem
+   ```
+
+As on Windows, all data files live next to the executable.
+
+golem uses the system GTK 3 and WebKitGTK 4.1 libraries, which most desktops already have. If it will not start, install them:
+
+| Distro | Command |
+|--------|---------|
+| Linux Mint / Ubuntu / Debian | `sudo apt install libgtk-3-0 libwebkit2gtk-4.1-0` |
+| Arch / Manjaro / EndeavourOS | `sudo pacman -S gtk3 webkit2gtk-4.1` |
+| Fedora | `sudo dnf install gtk3 webkit2gtk4.1` |
+
+> **Requirement:** x86-64, Linux Mint 21+, Ubuntu 22.04+, Debian 12+, or current Arch.
+
+---
+
 ### Linux / macOS — build from source
 
 #### Prerequisites
 
-- [Go 1.21+](https://go.dev/dl/)
+- [Go 1.26+](https://go.dev/dl/)
 - [Node.js 18+](https://nodejs.org/)
 - [Wails v2 CLI](https://wails.io/docs/gettingstarted/installation)
-- On Linux: `libgtk-3-dev`, `libwebkit2gtk-4.0-dev` (or `4.1` on newer distros), `gcc`
+- On Linux: `libgtk-3-dev`, `libwebkit2gtk-4.1-dev`, `gcc` — and build with `wails build -tags webkit2_41`
 
 Install the Wails CLI:
 
@@ -130,4 +156,7 @@ go test ./...
 
 # Build release binary
 wails build
+
+# Build the Linux release tarball from Windows (needs Docker) → build\linux\
+.\tools\build-linux.ps1
 ```

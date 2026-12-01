@@ -1,0 +1,10 @@
+.git
+.claude
+.vscode
+coverage
+frontend/node_modules
+frontend/dist
+build/bin
+build/linux
+build/windows
+tools/vscode-golem-gs

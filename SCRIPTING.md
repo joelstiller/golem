@@ -365,6 +365,44 @@ look
 
 ---
 
+## Windows
+
+Side windows split the screen: the main terminal stays on the left and each
+window you create stacks vertically on the right. Use them to pull chat
+channels, tells, or anything else out of the main scroll.
+
+```
+capture clan             // inside a trigger: move the matching line to window "clan"
+capture clan keep        // copy it there, and leave it in the main terminal too
+window clan              // open an empty window
+window clan {some text}  // print your own text to a window
+unwindow clan            // close a window
+```
+
+A window is created the first time something is sent to it. Names may use
+letters, digits, `-` and `_`.
+
+`capture` only works inside a trigger body, and acts on the line that fired the
+trigger. The line keeps its colours and highlights.
+
+Example — send clan chat and tells to their own windows:
+
+```
+trigger { ^[*] * tells the clan, '*' } { capture clan }
+trigger { ^You tell the clan, '*' }    { capture clan }
+trigger { ^* tells you, '*' }          { capture tells keep; bell }
+```
+
+When a line is moved (no `keep`), the prompt the server sends straight after it
+is hidden as well, so the main terminal isn't left with a stack of repeated
+prompts. Triggers still fire on the hidden prompt.
+
+Drag the divider to resize the window column; the width is remembered. Each
+window has `clear` and close buttons — a closed window reopens when its next
+line arrives.
+
+---
+
 ## Path
 
 Load an ordered list of commands and walk through them one step at a time.

@@ -11,7 +11,7 @@ import (
 // Version is the application version. Set at build time via:
 //
 //	wails build -ldflags "-X main.Version=1.2.3"
-var Version = "1.1.0"
+var Version = "1.1.1"
 
 //go:embed all:frontend/dist
 var assets embed.FS

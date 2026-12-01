@@ -3,6 +3,7 @@ package session
 import (
 	"net"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -140,6 +141,9 @@ func TestExpandHome_TildeOnly(t *testing.T) {
 
 func TestResolveScriptPath_Absolute(t *testing.T) {
 	import_path := `C:\foo\path.gs`
+	if filepath.Separator == '/' {
+		import_path = "/foo/path.gs" // a drive-letter path is not absolute off Windows
+	}
 	got := resolveScriptPath(import_path)
 	if got != import_path {
 		t.Errorf("absolute path should be unchanged, got %q", got)
@@ -930,5 +934,174 @@ func TestSession_PathWalk_WithEndAction(t *testing.T) {
 	}
 	if !hasDone {
 		t.Errorf("expected 'done' output, got %v", *out)
+	}
+}
+
+// ── side windows: capture / window ────────────────────────────────────────────
+
+const clanTell = "[Lost Boy] Crypt tells the clan, 'i just wanna kill stuff'"
+const testPrompt = "HP:7500/7500 - MANA:8000/8000 Golem:<> : "
+
+func addClanTrigger(t *testing.T, s *Session, action string) {
+	t.Helper()
+	if err := s.AddTrigger("^[*] * tells the clan, '*'", action, 0); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCapture_MovesLineToWindow(t *testing.T) {
+	s, out := newFullSession()
+	addClanTrigger(t, s, "capture clan")
+	s.handleLine(clanTell)
+	if countOutput(*out, clanTell) != 0 {
+		t.Errorf("captured line still shown in main terminal: %v", *out)
+	}
+	if countOutput(*out, WinLinePrefix+"clan\x00"+clanTell) != 1 {
+		t.Errorf("line not delivered to window: %q", *out)
+	}
+}
+
+func TestCapture_KeepCopiesLine(t *testing.T) {
+	s, out := newFullSession()
+	addClanTrigger(t, s, "capture clan keep")
+	s.handleLine(clanTell)
+	if countOutput(*out, clanTell) != 1 {
+		t.Errorf("kept line missing from main terminal: %v", *out)
+	}
+	if countOutput(*out, WinLinePrefix+"clan\x00"+clanTell) != 1 {
+		t.Errorf("line not delivered to window: %q", *out)
+	}
+}
+
+// Colour codes must survive the trip to the window.
+func TestCapture_PreservesANSI(t *testing.T) {
+	s, out := newFullSession()
+	addClanTrigger(t, s, "capture clan")
+	colored := "\x1b[36m" + clanTell + "\x1b[0m"
+	s.handleLine(colored)
+	if countOutput(*out, WinLinePrefix+"clan\x00"+colored) != 1 {
+		t.Errorf("colour lost on capture: %q", *out)
+	}
+}
+
+// The prompt the server sends right after a moved line is a duplicate of the
+// one already on screen; it is hidden, but only that one.
+func TestCapture_HidesFollowingPromptOnly(t *testing.T) {
+	s, out := newFullSession()
+	addClanTrigger(t, s, "capture clan")
+	s.handleLine(clanTell)
+	s.handlePrompt(testPrompt)
+	if countOutput(*out, testPrompt) != 0 {
+		t.Errorf("prompt after captured line was shown: %v", *out)
+	}
+	s.handleLine("You stand up.")
+	s.handlePrompt(testPrompt)
+	if countOutput(*out, testPrompt) != 1 {
+		t.Errorf("later prompt was hidden too: %v", *out)
+	}
+}
+
+func TestCapture_KeepDoesNotHidePrompt(t *testing.T) {
+	s, out := newFullSession()
+	addClanTrigger(t, s, "capture clan keep")
+	s.handleLine(clanTell)
+	s.handlePrompt(testPrompt)
+	if countOutput(*out, testPrompt) != 1 {
+		t.Errorf("prompt hidden after a kept line: %v", *out)
+	}
+}
+
+// A hidden prompt must still reach triggers.
+func TestCapture_HiddenPromptStillFiresTriggers(t *testing.T) {
+	s, out := newFullSession()
+	addClanTrigger(t, s, "capture clan")
+	if err := s.AddTrigger("*Golem:<>*", "@echo prompt-seen", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.handleLine(clanTell)
+	s.handlePrompt(testPrompt)
+	if countOutput(*out, "prompt-seen") != 1 {
+		t.Errorf("trigger on hidden prompt did not fire: %v", *out)
+	}
+}
+
+// Deferring the line must not reorder it behind what its own trigger prints.
+func TestProcess_LineStillPrecedesTriggerOutput(t *testing.T) {
+	s, out := newFullSession()
+	if err := s.AddTrigger("You stand up.", "@echo after", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.handleLine("You stand up.")
+	if len(*out) != 2 || (*out)[0] != "You stand up." || (*out)[1] != "after" {
+		t.Errorf("got %v, want [line, after]", *out)
+	}
+}
+
+func TestCapture_OutsideTriggerIsAnError(t *testing.T) {
+	s, out := newFullSession()
+	s.Input("@capture clan")
+	if len(*out) != 1 || !strings.Contains((*out)[0], "only works inside a trigger") {
+		t.Errorf("expected an error, got %v", *out)
+	}
+}
+
+func TestWindow_Commands(t *testing.T) {
+	s, out := newFullSession()
+	s.Input("@window clan")
+	s.Input("@window clan {hello there}")
+	s.Input("@unwindow clan")
+	want := []string{WinOpenPrefix + "clan", WinLinePrefix + "clan\x00hello there", WinClosePrefix + "clan"}
+	if len(*out) != len(want) {
+		t.Fatalf("got %q, want %q", *out, want)
+	}
+	for i := range want {
+		if (*out)[i] != want[i] {
+			t.Errorf("out[%d] = %q, want %q", i, (*out)[i], want[i])
+		}
+	}
+}
+
+func TestWindow_RejectsBadName(t *testing.T) {
+	s, out := newFullSession()
+	s.Input("@window bad/name hi")
+	if len(*out) != 1 || !strings.Contains((*out)[0], "invalid window name") {
+		t.Errorf("expected an error, got %q", *out)
+	}
+}
+
+// The server sends prompt, blank line, message, prompt. Moving the message to
+// a window must take the blank line with it, leaving the main terminal untouched.
+func TestCapture_DropsBlankLineBeforeMovedLine(t *testing.T) {
+	s, out := newFullSession()
+	addClanTrigger(t, s, "capture clan")
+	s.handlePrompt(testPrompt)
+	s.handleLine("")
+	s.handleLine(clanTell)
+	s.handlePrompt(testPrompt)
+	want := []string{testPrompt, WinLinePrefix + "clan\x00" + clanTell}
+	if len(*out) != len(want) || (*out)[0] != want[0] || (*out)[1] != want[1] {
+		t.Errorf("got %q, want %q", *out, want)
+	}
+}
+
+// Blank lines in front of ordinary output must still appear, in order.
+func TestBlankLine_ShownBeforeNormalLine(t *testing.T) {
+	s, out := newFullSession()
+	s.handlePrompt(testPrompt)
+	s.handleLine("")
+	s.handleLine("You stand up.")
+	want := []string{testPrompt, "", "You stand up."}
+	if len(*out) != 3 || (*out)[1] != "" || (*out)[2] != want[2] {
+		t.Errorf("got %q, want %q", *out, want)
+	}
+}
+
+// A waiting blank line is shown ahead of local output such as an echo.
+func TestBlankLine_FlushedByEcho(t *testing.T) {
+	s, out := newFullSession()
+	s.handleLine("")
+	s.Input("@echo hi")
+	if len(*out) != 2 || (*out)[0] != "" || (*out)[1] != "hi" {
+		t.Errorf("got %q, want [\"\" \"hi\"]", *out)
 	}
 }

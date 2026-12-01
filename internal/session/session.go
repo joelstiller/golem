@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golem/internal/alias"
@@ -54,12 +55,45 @@ type Session struct {
 	trace       bool
 
 	reflowBuf string // raw fragment buffered when server hard-wraps mid-word at col 80
+
+	// Output routing. s.output is always s.emit; sink is the caller's OutputFunc.
+	// While a server line is being processed its output is held, so a trigger can
+	// redirect the line to a window (see CaptureLine) before anything is shown.
+	sink    OutputFunc
+	outMu   sync.Mutex // guards holding/held — timers emit from their own goroutines
+	holding bool
+	held    []string
+	// Blank server lines are not shown until the next thing is. The server puts
+	// one in front of each message, so if that message is then moved to a window
+	// the blank goes with it instead of being left behind in the main terminal.
+	blanks []string
+
+	inLine     bool   // a server line is being processed (capture is valid)
+	capWin     string // window the current line was captured to, "" = none
+	capKeep    bool   // captured line also stays in the main terminal
+	hidePrompt bool   // previous line was moved to a window; hide the prompt after it
+}
+
+// Sentinel prefixes for window messages passed through OutputFunc.
+const (
+	WinLinePrefix  = "\x00WIN:"      // WIN:<name>\x00<text>
+	WinOpenPrefix  = "\x00WINOPEN:"  // WINOPEN:<name>
+	WinClosePrefix = "\x00WINCLOSE:" // WINCLOSE:<name>
+)
+
+var windowNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
+
+func checkWindowName(name string) error {
+	if !windowNameRE.MatchString(name) {
+		return fmt.Errorf("invalid window name %q (use letters, digits, - and _)", name)
+	}
+	return nil
 }
 
 func New(conn *telnet.Conn, output OutputFunc, m *mapper.Mapper) *Session {
 	s := &Session{
 		conn:       conn,
-		output:     output,
+		sink:       output,
 		aliases:    alias.New(),
 		triggers:   trigger.New(),
 		highlights: highlight.New(),
@@ -69,6 +103,7 @@ func New(conn *telnet.Conn, output OutputFunc, m *mapper.Mapper) *Session {
 		eval:       script.NewEvaluator(),
 		mapper:     m,
 	}
+	s.output = s.emit
 	s.gmcpDisp = gmcp.New(func(pkg string, payload json.RawMessage) {
 		if len(payload) > 0 {
 			s.output(fmt.Sprintf("[GMCP] %s %s", pkg, payload))
@@ -162,13 +197,93 @@ func (s *Session) handlePrompt(raw string) {
 		s.processLine(s.reflowBuf)
 		s.reflowBuf = ""
 	}
-	s.processLine(raw)
+	s.process(raw, true)
 }
 
-func (s *Session) processLine(line string) {
-	if !s.gag {
-		s.output(s.highlights.Apply(line))
+// emit is the session's output path: straight to the sink, or queued while a
+// server line is still being processed.
+func (s *Session) emit(text string) {
+	s.outMu.Lock()
+	if s.holding {
+		s.held = append(s.held, text)
+		s.outMu.Unlock()
+		return
 	}
+	s.outMu.Unlock()
+	s.show(text)
+}
+
+// show delivers text to the sink. Anything destined for the main terminal is
+// preceded by the blank lines that were waiting on it; sentinels (window
+// traffic, echo/bell signals) pass straight through and leave them waiting.
+func (s *Session) show(text string) {
+	if !strings.HasPrefix(text, "\x00") {
+		s.outMu.Lock()
+		blanks := s.blanks
+		s.blanks = nil
+		s.outMu.Unlock()
+		for _, b := range blanks {
+			s.sink(b)
+		}
+	}
+	s.sink(text)
+}
+
+func (s *Session) processLine(line string) { s.process(line, false) }
+
+// process runs one server line through the pipeline. Everything the line
+// produces (trigger echoes, sentinels) is held until its trigger has run, so
+// that the trigger can capture the line into a window; the line is then shown
+// first, followed by the held output, exactly as if nothing had been deferred.
+func (s *Session) process(line string, prompt bool) {
+	display := s.highlights.Apply(line)
+	gagged := s.gag
+	hide := prompt && s.hidePrompt
+	s.hidePrompt = false
+
+	s.outMu.Lock()
+	s.holding = true
+	s.outMu.Unlock()
+	s.capWin, s.capKeep, s.inLine = "", false, true
+
+	s.runLine(line)
+
+	s.inLine = false
+	s.outMu.Lock()
+	held := s.held
+	s.held = nil
+	s.holding = false
+	s.outMu.Unlock()
+
+	moved := s.capWin != "" && !s.capKeep
+	if moved {
+		// Take the blank line(s) that led into this line out with it.
+		s.outMu.Lock()
+		s.blanks = nil
+		s.outMu.Unlock()
+	}
+	if s.capWin != "" {
+		s.sink(WinLinePrefix + s.capWin + "\x00" + display)
+		// The server follows every line with a fresh prompt. When the line itself
+		// left the main terminal, that prompt would be a bare duplicate of the one
+		// already on screen, so hide it (its triggers still run).
+		s.hidePrompt = moved
+	}
+	if !gagged && !hide && !moved {
+		if !prompt && strings.TrimSpace(stripANSI(display)) == "" {
+			s.outMu.Lock()
+			s.blanks = append(s.blanks, display)
+			s.outMu.Unlock()
+		} else {
+			s.show(display)
+		}
+	}
+	for _, text := range held {
+		s.show(text)
+	}
+}
+
+func (s *Session) runLine(line string) {
 	stripped := stripANSI(line)
 	if s.mapper != nil {
 		s.mapper.Line(line)
@@ -288,6 +403,47 @@ func (s *Session) SetTrace(on bool) {
 }
 func (s *Session) Echo(text string)                { s.output(text) }
 func (s *Session) Bell(sound string)               { s.output("\x00BELL:" + sound) }
+
+// WindowOpen creates an empty side window (a no-op if it already exists).
+func (s *Session) WindowOpen(name string) error {
+	if err := checkWindowName(name); err != nil {
+		return err
+	}
+	s.output(WinOpenPrefix + name)
+	return nil
+}
+
+// WindowClose removes a side window.
+func (s *Session) WindowClose(name string) error {
+	if err := checkWindowName(name); err != nil {
+		return err
+	}
+	s.output(WinClosePrefix + name)
+	return nil
+}
+
+// WindowWrite prints text to a side window, creating it if needed.
+func (s *Session) WindowWrite(name, text string) error {
+	if err := checkWindowName(name); err != nil {
+		return err
+	}
+	s.output(WinLinePrefix + name + "\x00" + text)
+	return nil
+}
+
+// CaptureLine redirects the server line currently being processed — colours
+// and highlights intact — to a side window. With keep it is copied instead of
+// moved. Only meaningful from a trigger body running on that line.
+func (s *Session) CaptureLine(name string, keep bool) error {
+	if err := checkWindowName(name); err != nil {
+		return err
+	}
+	if !s.inLine {
+		return fmt.Errorf("capture: only works inside a trigger, on the line that fired it")
+	}
+	s.capWin, s.capKeep = name, keep
+	return nil
+}
 func (s *Session) SetVariable(name, value string)  { s.variables.Set(name, value) }
 func (s *Session) GetVariable(name string) (string, bool) { return s.variables.Get(name) }
 func (s *Session) ExpandVars(str string) string    { return s.variables.Expand(str) }
@@ -375,6 +531,10 @@ func (s *Session) Reset() {
 	s.gag       = false
 	s.trace     = false
 	s.reflowBuf = ""
+	s.hidePrompt = false
+	s.outMu.Lock()
+	s.blanks = nil
+	s.outMu.Unlock()
 	if s.repeatEnter {
 		s.repeatEnter = false
 		s.output("\x00REPEAT_ENTER:off")

@@ -48,6 +48,11 @@ type Env interface {
 	SetGag(on bool)
 	SetRepeatEnter(on bool)
 	SetTrace(on bool)
+
+	WindowOpen(name string) error
+	WindowClose(name string) error
+	WindowWrite(name, text string) error
+	CaptureLine(name string, keep bool) error
 }
 
 // Evaluator executes golem script.
@@ -206,6 +211,12 @@ func (e *Evaluator) execStmt(toks []Token, env Env) error {
 		return cmdGag(rest, env)
 	case "trace":
 		return cmdTrace(rest, env)
+	case "window":
+		return cmdWindow(rest, env)
+	case "unwindow":
+		return cmdUnwindow(rest, env)
+	case "capture":
+		return cmdCapture(rest, env)
 	default:
 		// Not a keyword — expand vars, check aliases, then send to MUD.
 		line := env.ExpandVars(joinToks(toks))

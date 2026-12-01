@@ -1145,3 +1145,8 @@ func TestBareBlock_Executes(t *testing.T) {
 		t.Errorf("expected hello echoed, got %v", env.echoed)
 	}
 }
+
+func (m *richMockEnv) WindowOpen(name string) error              { return nil }
+func (m *richMockEnv) WindowClose(name string) error             { return nil }
+func (m *richMockEnv) WindowWrite(name, text string) error       { return nil }
+func (m *richMockEnv) CaptureLine(name string, keep bool) error  { return nil }

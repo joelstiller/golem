@@ -544,6 +544,48 @@ func cmdGag(toks []Token, env Env) error {
 	return nil
 }
 
+// ── window / unwindow / capture ───────────────────────────────────────────
+
+// window clan              — open an empty side window
+// window clan {some text}  — print text to it (opens it if needed)
+// window clan some text    — same, without braces
+func cmdWindow(toks []Token, env Env) error {
+	if len(toks) == 0 || toks[0].Kind != TokWord {
+		return fmt.Errorf("window: usage: window <name> [text]")
+	}
+	name := env.ExpandVars(toks[0].Value)
+	if len(toks) == 1 {
+		return env.WindowOpen(name)
+	}
+	return env.WindowWrite(name, env.ExpandVars(joinToks(toks[1:])))
+}
+
+// unwindow clan  — close a side window
+func cmdUnwindow(toks []Token, env Env) error {
+	ws := wordsBeforeBlock(toks)
+	if len(ws) == 0 {
+		return fmt.Errorf("unwindow: missing window name")
+	}
+	return env.WindowClose(env.ExpandVars(ws[0]))
+}
+
+// capture clan       — move the line that fired this trigger to a window
+// capture clan keep  — copy it there and leave it in the main terminal too
+func cmdCapture(toks []Token, env Env) error {
+	ws := wordsBeforeBlock(toks)
+	if len(ws) == 0 || len(ws) > 2 {
+		return fmt.Errorf("capture: usage: capture <window> [keep]")
+	}
+	keep := false
+	if len(ws) == 2 {
+		if strings.ToLower(ws[1]) != "keep" {
+			return fmt.Errorf("capture: expected keep, got %q", ws[1])
+		}
+		keep = true
+	}
+	return env.CaptureLine(env.ExpandVars(ws[0]), keep)
+}
+
 // ── bind / unbind ─────────────────────────────────────────────────────────
 
 // bind kp1 { north }   — define a keybind

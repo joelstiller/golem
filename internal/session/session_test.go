@@ -1,11 +1,14 @@
 package session
 
 import (
+	"net"
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"golem/internal/mapper"
+	"golem/internal/telnet"
 )
 
 // newTestSession creates a Session with nil conn/mapper for unit testing methods
@@ -548,6 +551,177 @@ func TestHandleLine_BlankFlushesBuffer(t *testing.T) {
 		t.Error("expected buffer flushed on blank line")
 	}
 	_ = out
+}
+
+// ── handlePrompt (GA/EOR/idle-terminated lines) ───────────────────────────────
+
+// countOutput returns how many output lines exactly equal want.
+func countOutput(out []string, want string) int {
+	n := 0
+	for _, o := range out {
+		if o == want {
+			n++
+		}
+	}
+	return n
+}
+
+func TestHandlePrompt_FiresTrigger(t *testing.T) {
+	s, out := newFullSession()
+	if err := s.AddTrigger("*Golem:<>*", "@echo fired", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.handlePrompt("HP:7000 Golem:<> : ")
+	if got := countOutput(*out, "fired"); got != 1 {
+		t.Errorf("trigger fired %d times, want 1; output=%v", got, *out)
+	}
+}
+
+// The reported bug: the server glues game output onto the front of its prompt
+// with no \n between. The trigger must still see it.
+func TestHandlePrompt_FiresTriggerOnOutputMergedIntoPrompt(t *testing.T) {
+	s, out := newFullSession()
+	if err := s.AddTrigger("*Dealer:*", "@echo fired", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.handlePrompt("Shadow, hand 1:  8d 4c 3h 3d = 18   Dealer:  Qc HP:7000/7000 Golem:<> : ")
+	if got := countOutput(*out, "fired"); got != 1 {
+		t.Errorf("trigger fired %d times, want 1; output=%v", got, *out)
+	}
+}
+
+// A prompt is never a server-wrapped line, so it must bypass the 80-column
+// reflow heuristic — otherwise an 80-char prompt ending in a letter or digit
+// would be swallowed into reflowBuf and never reach triggers.
+func TestHandlePrompt_BypassesReflowBuffer(t *testing.T) {
+	s, out := newFullSession()
+	prompt := strings.Repeat("a", 80) // 80 visible chars, ends in a letter
+	if err := s.AddTrigger("*aaa*", "@echo fired", 0); err != nil {
+		t.Fatal(err)
+	}
+	s.handlePrompt(prompt)
+	if s.reflowBuf != "" {
+		t.Errorf("prompt was captured by reflow buffer: %q", s.reflowBuf)
+	}
+	if got := countOutput(*out, "fired"); got != 1 {
+		t.Errorf("trigger fired %d times, want 1; output=%v", got, *out)
+	}
+}
+
+// A pending wrapped-line fragment must be flushed before the prompt, not merged
+// into it or silently dropped.
+func TestHandlePrompt_FlushesPendingReflowFragment(t *testing.T) {
+	s, out := newFullSession()
+	s.reflowBuf = "wrapped fragment"
+	s.handlePrompt("Golem:<> : ")
+	if s.reflowBuf != "" {
+		t.Errorf("expected reflow buffer flushed, got %q", s.reflowBuf)
+	}
+	if countOutput(*out, "wrapped fragment") != 1 {
+		t.Errorf("expected fragment emitted as its own line, got %v", *out)
+	}
+	if countOutput(*out, "Golem:<> : ") != 1 {
+		t.Errorf("expected prompt emitted once, got %v", *out)
+	}
+}
+
+// ── end-to-end: raw telnet bytes → trigger ────────────────────────────────────
+
+// The regression that actually broke triggers in the field. The merged
+// output+prompt line has no \n, so its only boundary is wherever TCP split it;
+// the old read-boundary flush emitted each segment as its own line, and the
+// trigger only ever saw torn fragments. The line must be reassembled whole.
+func TestEndToEnd_PromptSplitAcrossSegmentsFiresTriggerOnce(t *testing.T) {
+	client, server := net.Pipe()
+	conn := telnet.Wrap(client)
+
+	fired := make(chan string, 16)
+	s := New(conn, func(text string) { fired <- text }, nil)
+	if err := s.AddTrigger("*Dealer:*", "@echo fired", 0); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan struct{})
+	go func() { s.Run(); close(done) }()
+
+	go func() {
+		defer server.Close()
+		// The split lands mid-word, inside "Dealer:" — the trigger pattern can
+		// match neither half on its own.
+		server.Write([]byte("Shadow, hand 1:  8d 4c = 18   Dea"))
+		time.Sleep(10 * time.Millisecond)
+		server.Write([]byte("ler:  Qc HP:7000 Golem:<> : "))
+		server.Write([]byte{255, 249}) // IAC GA
+		time.Sleep(300 * time.Millisecond)
+	}()
+
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not finish")
+	}
+	close(fired)
+
+	var out []string
+	for text := range fired {
+		out = append(out, text)
+	}
+	if got := countOutput(out, "fired"); got != 1 {
+		t.Errorf("trigger fired %d times, want exactly 1; output=%v", got, out)
+	}
+}
+
+// The full pipeline over a real telnet.Conn: game text with no trailing newline,
+// terminated by IAC GA, must fire a matching trigger exactly once.
+func TestEndToEnd_GATerminatedLineFiresTriggerOnce(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		term []byte
+	}{
+		{"GA", []byte{255, 249}},  // IAC GA
+		{"EOR", []byte{255, 239}}, // IAC EOR
+		{"idle", nil},             // server just stops talking
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			conn := telnet.Wrap(client)
+
+			fired := make(chan string, 16)
+			s := New(conn, func(text string) { fired <- text }, nil)
+			if err := s.AddTrigger("*Dealer:*", "@echo fired", 0); err != nil {
+				t.Fatal(err)
+			}
+
+			done := make(chan struct{})
+			go func() { s.Run(); close(done) }()
+
+			go func() {
+				defer server.Close()
+				server.Write([]byte("Shadow, hand 1:  8d 4c = 18   Dealer:  Qc HP:7000 Golem:<> : "))
+				if tc.term != nil {
+					server.Write(tc.term)
+				}
+				// Hold the connection open past the idle window so the flush is
+				// attributed to GA/EOR/idle, not to the disconnect path.
+				time.Sleep(300 * time.Millisecond)
+			}()
+
+			select {
+			case <-done:
+			case <-time.After(5 * time.Second):
+				t.Fatal("session did not finish")
+			}
+			close(fired)
+
+			var out []string
+			for text := range fired {
+				out = append(out, text)
+			}
+			if got := countOutput(out, "fired"); got != 1 {
+				t.Errorf("trigger fired %d times, want exactly 1; output=%v", got, out)
+			}
+		})
+	}
 }
 
 // ── Input ─────────────────────────────────────────────────────────────────────

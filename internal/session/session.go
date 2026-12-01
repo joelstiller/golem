@@ -84,7 +84,11 @@ func (s *Session) Run() {
 	for ev := range s.conn.Events {
 		switch ev.Kind {
 		case telnet.EventLine:
-			s.handleLine(ev.Line)
+			if ev.Prompt {
+				s.handlePrompt(ev.Line)
+			} else {
+				s.handleLine(ev.Line)
+			}
 		case telnet.EventInfo:
 			s.output(ev.Line)
 		case telnet.EventGMCPEnabled:
@@ -140,6 +144,22 @@ func (s *Session) handleLine(raw string) {
 
 	if s.reflowBuf != "" {
 		raw = s.reflowBuf + raw
+		s.reflowBuf = ""
+	}
+	s.processLine(raw)
+}
+
+// handlePrompt processes a line the server terminated with IAC GA/EOR — or by
+// falling silent to wait for input — rather than with \n. It runs the same
+// pipeline as a normal line so that output the server glues onto the front of
+// its prompt still reaches triggers, the mapper, and highlights.
+//
+// The 80-column reflow heuristic is deliberately skipped: a prompt is never a
+// server-wrapped line, and an 80-char prompt ending in a letter or digit would
+// otherwise be swallowed into reflowBuf and never processed at all.
+func (s *Session) handlePrompt(raw string) {
+	if s.reflowBuf != "" {
+		s.processLine(s.reflowBuf)
 		s.reflowBuf = ""
 	}
 	s.processLine(raw)

@@ -348,6 +348,20 @@ inputField.addEventListener('keydown', e => {
   }
 })
 
+// ── Swallow the bare Alt key ──────────────────────────────────────
+// An unhandled lone Alt is forwarded by WebView2 to the host window, where
+// Win32 turns it into SC_KEYMENU and enters the menu-modal loop. That loop runs
+// its own message pump on the main thread and starves the Wails event bridge, so
+// terminal output stops arriving until a click dismisses it. Golem has no window
+// menu for Alt to open, so drop it. Capture phase, on window: the freeze happens
+// wherever focus is, not just in the input field. alt+<key> binds are unaffected —
+// those arrive as their own keydown with altKey set.
+for (const type of ['keydown', 'keyup']) {
+  window.addEventListener(type, e => {
+    if (e.key === 'Alt') e.preventDefault()
+  }, true)
+}
+
 // ── Click anywhere in terminal → focus input (unless selecting text) ─
 terminal.addEventListener('mouseup', () => {
   if (!window.getSelection().toString()) {

@@ -221,3 +221,5 @@ func (m *mockEnv) WindowOpen(name string) error              { return nil }
 func (m *mockEnv) WindowClose(name string) error             { return nil }
 func (m *mockEnv) WindowWrite(name, text string) error       { return nil }
 func (m *mockEnv) CaptureLine(name string, keep bool) error  { return nil }
+func (m *mockEnv) ScriptFileExists(path string) (string, bool) { return path, true }
+func (m *mockEnv) Defined(kind, key string) (string, bool)   { return "", false }

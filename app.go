@@ -414,6 +414,36 @@ func (a *App) SendLine(text string) {
 		runtime.EventsEmit(a.ctx, "info", msg)
 		return
 	}
+	// @reset — clear all script state (aliases, triggers, variables, …), load nothing.
+	if strings.TrimSpace(text) == "@reset" {
+		a.mu.Lock()
+		sess := a.sess
+		a.mu.Unlock()
+		if sess == nil {
+			runtime.EventsEmit(a.ctx, "info", "[reset] not connected")
+			return
+		}
+		sess.Reset()
+		runtime.EventsEmit(a.ctx, "info", "[reset] cleared all aliases, triggers, highlights, variables, binds and timers")
+		return
+	}
+	// @reload <file> — clear all script state, then load that file instead of
+	// the startup script.
+	if fields := strings.Fields(text); len(fields) > 1 && fields[0] == "@reload" {
+		file := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(text), "@reload"))
+		a.mu.Lock()
+		sess := a.sess
+		a.mu.Unlock()
+		if sess == nil {
+			runtime.EventsEmit(a.ctx, "info", "[reload] not connected")
+			return
+		}
+		runtime.EventsEmit(a.ctx, "info", "[reload] loading "+file)
+		if err := sess.LoadFresh(file); err != nil {
+			runtime.EventsEmit(a.ctx, "info", "[reload] "+err.Error()+" — nothing was cleared")
+		}
+		return
+	}
 	if strings.TrimSpace(text) == "@reload" {
 		a.mu.Lock()
 		sess := a.sess

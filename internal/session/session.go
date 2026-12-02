@@ -585,6 +585,11 @@ func (s *Session) AppendFile(path, text string) error {
 		return fmt.Errorf("appendfile: cannot open %s: %w", path, err)
 	}
 	defer f.Close()
+	// If the file's last line has no newline, start a new one first so the
+	// appended text is not glued onto the end of it.
+	if data, rerr := os.ReadFile(path); rerr == nil && len(data) > 0 && data[len(data)-1] != '\n' {
+		text = "\n" + text
+	}
 	_, err = fmt.Fprintln(f, text)
 	return err
 }
@@ -615,6 +620,64 @@ func (s *Session) TryLoadScript(path string) {
 	if err := s.eval.RunBlock(string(data), s); err != nil {
 		s.output(fmt.Sprintf("[script error] %s: %s", path, err))
 	}
+}
+
+// ScriptFileExists resolves a script path the same way @read does and reports
+// whether a regular file is there.
+func (s *Session) ScriptFileExists(path string) (string, bool) {
+	resolved := resolveScriptPath(path)
+	info, err := os.Stat(resolved)
+	return resolved, err == nil && !info.IsDir()
+}
+
+// Defined reports whether a definition of the given kind and key is already
+// loaded, using the same identity each store uses when it replaces an entry.
+func (s *Session) Defined(kind, key string) (string, bool) {
+	switch kind {
+	case "alias":
+		for _, a := range s.aliases.All() {
+			if strings.EqualFold(a.Pattern, key) {
+				return fmt.Sprintf("alias %s { %s }", a.Pattern, a.Body), true
+			}
+		}
+	case "trigger":
+		for _, t := range s.triggers.All() {
+			if t.Pattern == key {
+				return fmt.Sprintf("trigger { %s } { %s } %d", t.Pattern, t.Action, t.Priority), true
+			}
+		}
+	case "highlight":
+		for _, h := range s.highlights.All() {
+			if h.Pattern == key {
+				return fmt.Sprintf("highlight { %s } { %s }", h.Color, h.Pattern), true
+			}
+		}
+	case "bind":
+		if action, ok := s.binds.Get(key); ok {
+			return fmt.Sprintf("bind %s { %s }", key, action), true
+		}
+	case "timer":
+		if s.timers.Has(key) {
+			return fmt.Sprintf("timer %s (running)", key), true
+		}
+	}
+	return "", false
+}
+
+// LoadFresh clears all script state and loads path in its place. The file is
+// read before anything is cleared, so a mistyped name returns an error and
+// leaves the current aliases, triggers and the rest untouched.
+func (s *Session) LoadFresh(path string) error {
+	resolved := resolveScriptPath(path)
+	data, err := os.ReadFile(resolved)
+	if err != nil {
+		return fmt.Errorf("cannot open %s", resolved)
+	}
+	s.Reset()
+	if err := s.eval.RunBlock(string(data), s); err != nil {
+		s.output(fmt.Sprintf("[script error] %s: %s", path, err))
+	}
+	return nil
 }
 
 // ── Display helpers ───────────────────────────────────────────────────────

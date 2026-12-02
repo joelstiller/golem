@@ -1150,3 +1150,5 @@ func (m *richMockEnv) WindowOpen(name string) error              { return nil }
 func (m *richMockEnv) WindowClose(name string) error             { return nil }
 func (m *richMockEnv) WindowWrite(name, text string) error       { return nil }
 func (m *richMockEnv) CaptureLine(name string, keep bool) error  { return nil }
+func (m *richMockEnv) ScriptFileExists(path string) (string, bool) { return path, true }
+func (m *richMockEnv) Defined(kind, key string) (string, bool)   { return "", false }

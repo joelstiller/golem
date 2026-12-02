@@ -1,6 +1,9 @@
 package script
 
-import "strings"
+import (
+	"fmt"
+	"strings"
+)
 
 // Env is the interface the evaluator uses to interact with the session.
 type Env interface {
@@ -53,6 +56,12 @@ type Env interface {
 	WindowClose(name string) error
 	WindowWrite(name, text string) error
 	CaptureLine(name string, keep bool) error
+
+	// ScriptFileExists resolves a script path and reports whether the file is there.
+	ScriptFileExists(path string) (resolved string, ok bool)
+	// Defined reports whether an alias/trigger/highlight/bind/timer with this
+	// key is already loaded, with a one-line description of it.
+	Defined(kind, key string) (desc string, ok bool)
 }
 
 // Evaluator executes golem script.
@@ -74,7 +83,13 @@ func (e *Evaluator) Run(input string, env Env) error {
 		return env.SendRaw(input[1:])
 	}
 	if strings.HasPrefix(input, "@") {
-		return e.RunBlock(strings.TrimSpace(input[1:]), env)
+		body := strings.TrimSpace(input[1:])
+		// @write needs the statement exactly as typed (braces and all), so it is
+		// handled here, before the lexer takes the line apart.
+		if f := strings.Fields(body); len(f) > 0 && strings.EqualFold(f[0], "write") {
+			return e.runWrite(strings.TrimSpace(body[len(f[0]):]), env)
+		}
+		return e.RunBlock(body, env)
 	}
 	// #N command  →  repeat N { command }
 	if strings.HasPrefix(input, "#") {
@@ -115,6 +130,91 @@ func (e *Evaluator) Run(input string, env Env) error {
 		return nil
 	}
 	return env.Send(line)
+}
+
+// runWrite implements `@write <statement> <file.gs>`: run the statement in the
+// current session and append it, exactly as typed, to an existing script file
+// so it is there next time too. The file is the last word on the line.
+//
+// It is deliberately cautious — in each of these cases it reports why and
+// neither runs nor saves anything:
+//   - the file does not exist (most likely a typo; @write never creates files)
+//   - the statement redefines an alias, trigger, highlight, bind or timer that
+//     is already loaded (the file would end up with two definitions)
+//
+// A statement that fails when run is not saved either.
+func (e *Evaluator) runWrite(rest string, env Env) error {
+	const usage = "write: usage: @write <statement> <file.gs>"
+	const untouched = " — nothing was run or saved"
+	idx := strings.LastIndexAny(rest, " \t")
+	if idx < 0 {
+		return fmt.Errorf(usage)
+	}
+	file := rest[idx+1:]
+	stmt := strings.TrimSpace(rest[:idx])
+	if !strings.HasSuffix(strings.ToLower(file), ".gs") {
+		return fmt.Errorf("write: the last word must be the .gs file to save to, got %q%s", file, untouched)
+	}
+	if stmt == "" {
+		return fmt.Errorf(usage)
+	}
+	resolved, ok := env.ScriptFileExists(file)
+	if !ok {
+		return fmt.Errorf("write: file does not exist: %s%s", resolved, untouched)
+	}
+	for _, toks := range Lex(stmt) {
+		kind, key := definitionKey(toks, env)
+		if kind == "" {
+			continue
+		}
+		if existing, found := env.Defined(kind, key); found {
+			return fmt.Errorf("write: that %s is already defined%s\n  %s", kind, untouched, existing)
+		}
+	}
+	if err := e.RunBlock(stmt, env); err != nil && err != errBreak {
+		return fmt.Errorf("write: not saved — %w", err)
+	}
+	if err := env.AppendFile(file, stmt); err != nil {
+		return fmt.Errorf("write: loaded, but could not save — %w", err)
+	}
+	env.Echo("[write] saved to " + resolved)
+	return nil
+}
+
+// definitionKey reports what a statement would define: its kind ("alias",
+// "trigger", "highlight", "bind", "timer") and the key that identifies it —
+// the same key the matching cmd* function stores it under. kind is "" for
+// anything else, including variables, which @write lets through unchecked.
+func definitionKey(toks []Token, env Env) (kind, key string) {
+	if len(toks) == 0 || toks[0].Kind != TokWord {
+		return "", ""
+	}
+	rest := toks[1:]
+	ws := wordsBeforeBlock(rest)
+	bs := allBlocks(rest)
+	switch strings.ToLower(toks[0].Value) {
+	case "alias":
+		if len(ws) > 0 && len(bs) > 0 {
+			return "alias", env.ExpandVars(ws[0])
+		}
+	case "trigger", "action":
+		if len(bs) >= 2 {
+			return "trigger", env.ExpandVars(bs[0])
+		}
+	case "highlight":
+		if len(bs) >= 2 {
+			return "highlight", bs[1]
+		}
+	case "bind":
+		if len(ws) > 0 && len(bs) > 0 {
+			return "bind", strings.ToLower(ws[0])
+		}
+	case "timer":
+		if len(ws) > 0 && len(bs) > 0 {
+			return "timer", ws[0]
+		}
+	}
+	return "", ""
 }
 
 // RunBlock parses and executes a multi-line block of script.

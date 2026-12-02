@@ -58,6 +58,14 @@ func (m *Manager) AddTimer(name string, interval time.Duration, fn ActionFunc) {
 	}()
 }
 
+// Has reports whether a named repeating timer is running.
+func (m *Manager) Has(name string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, ok := m.timers[name]
+	return ok
+}
+
 // RemoveTimer stops and removes a named timer.
 func (m *Manager) RemoveTimer(name string) {
 	m.mu.Lock()

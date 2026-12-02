@@ -515,6 +515,54 @@ read combat.gs
 read movement.gs
 ```
 
+### Saving as you go
+
+Put `@write` in front of a command and a script file after it to run the
+command now *and* append it to that file, so it is still there next session:
+
+```
+@write trigger { ^You are hungry. } { eat bread } combat.gs
+@write alias k { kill $1 } combat.gs
+@write highlight { cyan } { Crypt } combat.gs
+```
+
+The last word must be an existing `.gs` file. Everything between `@write` and
+the file name is saved exactly as typed.
+
+`@write` is cautious. In each of these cases it tells you why and does nothing —
+the command is not run and the file is not touched:
+
+- **The file does not exist.** That is usually a typo, so `@write` never creates
+  files; make a new script file yourself first.
+- **It is already defined.** If an alias, trigger, highlight, keybind or timer
+  with the same name or pattern is loaded, `@write` shows you the existing one.
+  Edit the script file instead, or remove the old one (`untrigger`, `unalias`, …)
+  and write it again. Variables are not checked: `@write var target = orc combat.gs`
+  always goes through.
+- **The command has an error**, such as an invalid regex.
+
+Only an exact match counts as "already defined". Two different trigger patterns
+that happen to match the same line are not detected.
+
+`@write` works only when typed at the prompt.
+
+### Starting clean
+
+`@read` adds to whatever is already loaded. To clear out the old script first,
+type one of these at the prompt:
+
+```
+@reload              // clear everything, then re-read your startup script
+@reload other.gs     // clear everything, then read other.gs instead
+@reset               // clear everything and load nothing
+```
+
+"Everything" is all aliases, triggers, highlights, variables, lists, keybinds,
+timers and the loaded path. Side windows stay open. If the file named in
+`@reload other.gs` cannot be found, nothing is cleared.
+
+These three work only when typed at the prompt, not from inside a script.
+
 ### Path resolution
 
 Scripts live in a `scripts\` folder next to the golem executable:

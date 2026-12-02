@@ -1105,3 +1105,188 @@ func TestBlankLine_FlushedByEcho(t *testing.T) {
 		t.Errorf("got %q, want [\"\" \"hi\"]", *out)
 	}
 }
+
+// ── LoadFresh (@reload <file>) ────────────────────────────────────────────────
+
+func TestLoadFresh_ReplacesScriptState(t *testing.T) {
+	s, _ := newFullSession()
+	s.AddAlias("old", "north")
+	path := filepath.Join(t.TempDir(), "fresh.gs")
+	if err := os.WriteFile(path, []byte("alias new { south }\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.LoadFresh(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.ExpandAlias("old"); ok {
+		t.Error("old alias survived LoadFresh")
+	}
+	if _, ok := s.ExpandAlias("new"); !ok {
+		t.Error("alias from the new file was not loaded")
+	}
+}
+
+// A mistyped filename must not wipe what is already loaded.
+func TestLoadFresh_MissingFileClearsNothing(t *testing.T) {
+	s, _ := newFullSession()
+	s.AddAlias("old", "north")
+	if err := s.LoadFresh(filepath.Join(t.TempDir(), "nope.gs")); err == nil {
+		t.Fatal("expected an error for a missing file")
+	}
+	if _, ok := s.ExpandAlias("old"); !ok {
+		t.Error("existing alias was cleared even though the file could not be read")
+	}
+}
+
+// ── @write ────────────────────────────────────────────────────────────────────
+
+func TestWrite_LoadsAndAppendsStatement(t *testing.T) {
+	s, out := newFullSession()
+	path := filepath.Join(t.TempDir(), "combat.gs")
+	// Existing file whose last line has no trailing newline.
+	if err := os.WriteFile(path, []byte("alias a { north }"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stmt := "trigger { ^You are hungry. } { eat $food } 5"
+	s.Input("@write " + stmt + " " + path)
+
+	if all := s.triggers.All(); len(all) != 1 || all[0].Pattern != "^You are hungry." || all[0].Priority != 5 {
+		t.Errorf("trigger not loaded into the session: %+v", all)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "alias a { north }\n" + stmt + "\n"
+	if string(data) != want {
+		t.Errorf("file = %q, want %q", data, want)
+	}
+	if countOutput(*out, "[write] saved to "+path) != 1 {
+		t.Errorf("no confirmation: %q", *out)
+	}
+}
+
+// Forgetting the file name must not run the command or write to a stray file.
+func TestWrite_RequiresGsFile(t *testing.T) {
+	s, out := newFullSession()
+	s.Input("@write alias k { kill $1 }")
+	if _, ok := s.ExpandAlias("k orc"); ok {
+		t.Error("statement ran even though no file was given")
+	}
+	if len(*out) != 1 || !strings.Contains((*out)[0], "must be the .gs file") {
+		t.Errorf("expected an error, got %q", *out)
+	}
+}
+
+// A statement that errors is not saved.
+func TestWrite_FailedStatementNotSaved(t *testing.T) {
+	s, _ := newFullSession()
+	path := writeTarget(t, "")
+	s.Input("@write trigger regex { ( } { north } " + path)
+	if got := readFile(t, path); got != "" {
+		t.Errorf("file was written for a statement that failed: %q", got)
+	}
+}
+
+func writeTarget(t *testing.T, content string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "combat.gs")
+	if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// A file that does not exist is most likely a typo: warn, run nothing, and
+// above all do not create it.
+func TestWrite_MissingFileDoesNothing(t *testing.T) {
+	s, out := newFullSession()
+	path := filepath.Join(t.TempDir(), "typo.gs")
+	s.Input("@write alias k { kill $1 } " + path)
+	if _, err := os.Stat(path); err == nil {
+		t.Error("@write created a file that did not exist")
+	}
+	if _, ok := s.ExpandAlias("k orc"); ok {
+		t.Error("statement ran even though the file does not exist")
+	}
+	if len(*out) != 1 || !strings.Contains((*out)[0], "file does not exist: "+path) {
+		t.Errorf("expected a warning naming the path, got %q", *out)
+	}
+}
+
+// Redefining something already loaded is refused: the existing definition is
+// shown, the session keeps it, and the file is untouched.
+func TestWrite_RefusesExistingDefinition(t *testing.T) {
+	for _, tc := range []struct {
+		name, setup, stmt, shows string
+	}{
+		{"trigger", "trigger { ^You are hungry. } { eat bread } 5", "trigger { ^You are hungry. } { eat meat }", "eat bread"},
+		{"regex trigger", "trigger regex { ^([a-z]+) arrives } { wave }", "trigger regex { ^([a-z]+) arrives } { bow }", "wave"},
+		{"alias", "alias k { kill $1 }", "alias K { kick $1 }", "kill $1"},
+		{"highlight", "highlight { cyan } { Crypt }", "highlight { red } { Crypt }", "cyan"},
+		{"bind", "bind f5 { north }", "bind F5 { south }", "north"},
+		{"timer", "timer tick { look } 600", "timer tick { score } 600", "tick"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, out := newFullSession()
+			defer s.timers.StopAll()
+			path := writeTarget(t, "// mine\n")
+			if err := s.eval.RunBlock(tc.setup, s); err != nil {
+				t.Fatal(err)
+			}
+			*out = nil
+			s.Input("@write " + tc.stmt + " " + path)
+
+			if len(*out) != 1 || !strings.Contains((*out)[0], "already defined") || !strings.Contains((*out)[0], tc.shows) {
+				t.Errorf("expected a refusal showing the existing definition, got %q", *out)
+			}
+			if got := readFile(t, path); got != "// mine\n" {
+				t.Errorf("file was modified: %q", got)
+			}
+			if _, still := s.Defined(strings.Fields(tc.name)[len(strings.Fields(tc.name))-1], definitionKeyFor(tc.name)); !still {
+				t.Errorf("existing %s is gone", tc.name)
+			}
+		})
+	}
+}
+
+func definitionKeyFor(name string) string {
+	return map[string]string{
+		"trigger": "^You are hungry.", "regex trigger": "^([a-z]+) arrives", "alias": "k",
+		"highlight": "Crypt", "bind": "f5", "timer": "tick",
+	}[name]
+}
+
+// The original trigger body must survive a refused @write.
+func TestWrite_RefusalKeepsOriginalBody(t *testing.T) {
+	s, _ := newFullSession()
+	path := writeTarget(t, "")
+	s.AddAlias("k", "kill $1")
+	s.Input("@write alias k { kick $1 } " + path)
+	if got, _ := s.ExpandAlias("k orc"); got != "kill orc" {
+		t.Errorf("alias was replaced: %q", got)
+	}
+}
+
+// Variables are exempt from the conflict check.
+func TestWrite_VariableOverwriteAllowed(t *testing.T) {
+	s, _ := newFullSession()
+	path := writeTarget(t, "")
+	s.SetVariable("target", "rat")
+	s.Input("@write var target = orc " + path)
+	if v, _ := s.GetVariable("target"); v != "orc" {
+		t.Errorf("variable = %q, want orc", v)
+	}
+	if got := readFile(t, path); got != "var target = orc\n" {
+		t.Errorf("file = %q", got)
+	}
+}

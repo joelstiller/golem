@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -1288,5 +1289,58 @@ func TestWrite_VariableOverwriteAllowed(t *testing.T) {
 	}
 	if got := readFile(t, path); got != "var target = orc\n" {
 		t.Errorf("file = %q", got)
+	}
+}
+
+// ── gmcp show / hide ──────────────────────────────────────────────────────────
+
+// GMCP messages are hidden unless the player asks to see them.
+func TestGMCP_MessagesHiddenUntilShown(t *testing.T) {
+	client, server := net.Pipe()
+	conn := telnet.Wrap(client)
+
+	var mu sync.Mutex
+	var out []string
+	s := New(conn, func(text string) { mu.Lock(); out = append(out, text); mu.Unlock() }, nil)
+	done := make(chan struct{})
+	go func() { s.Run(); close(done) }()
+
+	msg := func(body string) []byte {
+		return append(append([]byte{255, 250, 201}, body...), 255, 240) // IAC SB GMCP … IAC SE
+	}
+	go func() {
+		defer server.Close()
+		server.Write(msg(`Room.Info {"num":1}`))
+		time.Sleep(150 * time.Millisecond)
+		s.SetGMCPShow(true)
+		server.Write(msg(`Room.Info {"num":2}`))
+		time.Sleep(150 * time.Millisecond)
+		s.SetGMCPShow(false)
+		server.Write(msg(`Room.Info {"num":3}`))
+		time.Sleep(150 * time.Millisecond)
+	}()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("session did not finish")
+	}
+
+	mu.Lock()
+	got := strings.Join(out, "|")
+	mu.Unlock()
+	if !strings.Contains(got, `[GMCP] Room.Info {"num":2}`) {
+		t.Errorf("message sent while showing is missing: %q", got)
+	}
+	for _, hidden := range []string{`"num":1`, `"num":3`} {
+		if strings.Contains(got, hidden) {
+			t.Errorf("message %s was printed while hidden: %q", hidden, got)
+		}
+	}
+}
+
+func TestGMCP_ToggleWithoutConnectionIsAnError(t *testing.T) {
+	s := New(nil, func(string) {}, nil)
+	if err := s.SetGMCP(true); err == nil {
+		t.Error("expected an error with no connection")
 	}
 }

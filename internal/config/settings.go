@@ -18,6 +18,8 @@ type Settings struct {
 	StartupScript   string `json:"startup_script"`
 	BellSound       string `json:"bell_sound"`
 	AutoEnterGame   bool   `json:"auto_enter_game"`
+	// DisableGMCP is inverted so that settings saved before it existed keep GMCP on.
+	DisableGMCP bool `json:"disable_gmcp"`
 }
 
 func DefaultSettings() Settings {

@@ -58,6 +58,8 @@ func (m *mockEnv) PathStatus() (int, int)                                { retur
 func (m *mockEnv) SetGag(on bool)                                        {}
 func (m *mockEnv) SetRepeatEnter(on bool)                                {}
 func (m *mockEnv) SetTrace(on bool)                                      {}
+func (m *mockEnv) SetGMCP(on bool) error                                 { return nil }
+func (m *mockEnv) SetGMCPShow(on bool)                                   {}
 
 // ── repeat ────────────────────────────────────────────────────────────────
 

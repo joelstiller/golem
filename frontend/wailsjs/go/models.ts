@@ -13,6 +13,7 @@ export namespace config {
 	    log_dir: string;
 	    log_retain_days: number;
 	    last_login: number;
+	    disable_gmcp: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Character(source);
@@ -32,6 +33,7 @@ export namespace config {
 	        this.log_dir = source["log_dir"];
 	        this.log_retain_days = source["log_retain_days"];
 	        this.last_login = source["last_login"];
+	        this.disable_gmcp = source["disable_gmcp"];
 	    }
 	}
 	export class Connection {
@@ -62,6 +64,7 @@ export namespace config {
 	    startup_script: string;
 	    bell_sound: string;
 	    auto_enter_game: boolean;
+	    disable_gmcp: boolean;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -80,6 +83,7 @@ export namespace config {
 	        this.startup_script = source["startup_script"];
 	        this.bell_sound = source["bell_sound"];
 	        this.auto_enter_game = source["auto_enter_game"];
+	        this.disable_gmcp = source["disable_gmcp"];
 	    }
 	}
 

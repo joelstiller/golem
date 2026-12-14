@@ -20,6 +20,8 @@ type Character struct {
 	LogDir        string   `json:"log_dir"`
 	LogRetainDays int      `json:"log_retain_days"`
 	LastLogin     int64    `json:"last_login"` // Unix nano; 0 = never logged in
+	// DisableGMCP is inverted so that characters saved before it existed keep GMCP on.
+	DisableGMCP bool `json:"disable_gmcp"`
 }
 
 func charactersPath() string {

@@ -99,6 +99,7 @@ type connectOpts struct {
 	logSessions   bool
 	logDir        string
 	logRetainDays int
+	gmcp          bool
 }
 
 // connectCore is the shared connection logic. Must be called under a.mu.
@@ -113,7 +114,7 @@ func (a *App) connectCore(opts connectOpts) string {
 		a.logFile = nil
 	}
 
-	tc, err := telnet.Dial(opts.host, opts.port, opts.ssl)
+	tc, err := telnet.Dial(opts.host, opts.port, opts.ssl, opts.gmcp)
 	if err != nil {
 		return err.Error()
 	}
@@ -340,6 +341,7 @@ func (a *App) Connect(host string, port int, ssl bool) string {
 		logDir:        s.LogDir,
 		logRetainDays: s.LogRetainDays,
 		autoEnterGame: s.AutoEnterGame,
+		gmcp:          !s.DisableGMCP,
 	})
 }
 
@@ -373,6 +375,7 @@ func (a *App) ConnectCharacter(id string) string {
 		logSessions:   char.LogSessions,
 		logDir:        char.LogDir,
 		logRetainDays: char.LogRetainDays,
+		gmcp:          !char.DisableGMCP,
 	})
 }
 

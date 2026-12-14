@@ -487,6 +487,28 @@ trigger actions. Each direction is sent to the MUD as a separate command.
 
 ---
 
+## GMCP
+
+GMCP is extra game data (room, vitals and so on) that the server sends
+alongside the normal text. Whether Golem accepts it is a saved setting: the
+**GMCP** checkbox on each character, and the one in Settings for quick
+connects. Both are on by default and apply from the next connect.
+
+These commands change the current connection only:
+
+```
+gmcp off     // tell the server to stop sending GMCP
+gmcp on      // ask the server to start again
+gmcp show    // print each GMCP message as it arrives, e.g. [GMCP] Room.Info {...}
+gmcp hide    // stop printing them (the default) — the data still arrives
+```
+
+`gmcp on` only works if the server supports GMCP; when it agrees you will see
+`[GMCP] enabled`. Put `gmcp show` in your startup script if you always want to
+see the messages.
+
+---
+
 ## Miscellaneous
 
 ```

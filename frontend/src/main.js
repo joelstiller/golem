@@ -28,6 +28,7 @@ const sScrollback    = document.getElementById('s-scrollback')
 const sFont          = document.getElementById('s-font')
 const sFontSize      = document.getElementById('s-fontsize')
 const sAutoEnter     = document.getElementById('s-autoenter')
+const sGmcp          = document.getElementById('s-gmcp')
 const sLog           = document.getElementById('s-log')
 const sLogDir        = document.getElementById('s-logdir')
 const sLogDirGroup   = document.getElementById('s-logdir-group')
@@ -56,6 +57,7 @@ const charUsername    = document.getElementById('char-username')
 const charPassword    = document.getElementById('char-password')
 const charPwShow      = document.getElementById('char-pw-show')
 const charScript      = document.getElementById('char-script')
+const charGmcp        = document.getElementById('char-gmcp')
 const charLog         = document.getElementById('char-log')
 const charLogDirGroup = document.getElementById('char-logdir-group')
 const charLogDir      = document.getElementById('char-logdir')
@@ -499,6 +501,7 @@ async function openSettings() {
   sFont.value       = currentSettings.font_family
   sFontSize.value   = currentSettings.font_size
   sAutoEnter.checked = currentSettings.auto_enter_game ?? true
+  sGmcp.checked      = !currentSettings.disable_gmcp
   sLog.checked       = currentSettings.log_sessions
   sLogDir.value      = currentSettings.log_dir
   sLogRetain.value   = currentSettings.log_retain_days ?? 30
@@ -543,6 +546,7 @@ settingsSave.addEventListener('click', async () => {
     log_retain_days:  parseInt(sLogRetain.value) || 0,
     startup_script:   sStartup.value.trim(),
     auto_enter_game:  sAutoEnter.checked,
+    disable_gmcp:     !sGmcp.checked,
     bell_sound:       sBell.value,
     font_family:      sFont.value,
     font_size:        parseInt(sFontSize.value) || 14,
@@ -601,6 +605,7 @@ function openCharModal(char) {
   charPassword.type  = 'password'
   charPwShow.textContent = 'Show'
   charScript.value   = char ? char.startup_script : ''
+  charGmcp.checked   = char ? !char.disable_gmcp : !currentSettings?.disable_gmcp
   charLog.checked    = char ? char.log_sessions : false
   charLogDir.value   = char ? char.log_dir : ''
   charLogRetain.value = char ? char.log_retain_days : 30
@@ -660,6 +665,7 @@ charSave.addEventListener('click', async () => {
     username:       charUsername.value,
     password:       charPassword.value,
     startup_script: charScript.value.trim(),
+    disable_gmcp:   !charGmcp.checked,
     log_sessions:   charLog.checked,
     log_dir:        charLogDir.value.trim(),
     log_retain_days: parseInt(charLogRetain.value) || 0,

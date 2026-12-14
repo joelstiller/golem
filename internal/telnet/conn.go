@@ -46,7 +46,12 @@ type Conn struct {
 	Events chan Event
 
 	mccpEnabled bool
-	gmcpEnabled bool
+
+	// GMCP state. readLoop negotiates it; SetGMCP changes it from the session.
+	gmcpMu      sync.Mutex
+	gmcpWanted  bool // the player wants GMCP; when false every offer is declined
+	gmcpEnabled bool // the handshake is complete and messages are flowing
+	gmcpAsked   bool // we sent DO GMCP ourselves and await the server's WILL
 
 	// subnegotiation accumulator
 	inSB      bool
@@ -70,8 +75,9 @@ type Conn struct {
 	closed    bool   // Events has been closed — nothing more may be sent
 }
 
-// Dial connects to host:port, optionally over TLS.
-func Dial(host string, port int, ssl bool) (*Conn, error) {
+// Dial connects to host:port, optionally over TLS. With gmcp false, GMCP is
+// neither announced nor accepted until SetGMCP(true) is called.
+func Dial(host string, port int, ssl, gmcp bool) (*Conn, error) {
 	addr := net.JoinHostPort(host, fmt.Sprintf("%d", port))
 	var raw net.Conn
 	var err error
@@ -83,11 +89,13 @@ func Dial(host string, port int, ssl bool) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := Wrap(raw)
+	c := wrap(raw, gmcp)
 	// Send initial negotiations: we DO suppress-go-ahead, WILL NAWS, WILL GMCP
 	c.sendRaw([]byte{IAC, DO, OptSuppressGoAhead})
 	c.sendRaw([]byte{IAC, WILL, OptNAWS})
-	c.sendRaw([]byte{IAC, WILL, OptGMCP})
+	if gmcp {
+		c.sendRaw([]byte{IAC, WILL, OptGMCP})
+	}
 	c.sendRaw([]byte{IAC, DO, OptMCCP2})
 	return c, nil
 }
@@ -95,14 +103,56 @@ func Dial(host string, port int, ssl bool) (*Conn, error) {
 // Wrap builds a Conn around an already-established connection and starts its
 // read loop, without performing any option negotiation. Dial uses it; tests use
 // it to drive the real byte pipeline over a net.Pipe.
-func Wrap(raw net.Conn) *Conn {
+func Wrap(raw net.Conn) *Conn { return wrap(raw, true) }
+
+func wrap(raw net.Conn, gmcp bool) *Conn {
 	c := &Conn{
-		raw:    raw,
-		reader: raw,
-		Events: make(chan Event, 256),
+		raw:        raw,
+		reader:     raw,
+		Events:     make(chan Event, 256),
+		gmcpWanted: gmcp,
 	}
 	go c.readLoop()
 	return c
+}
+
+// SetGMCP turns GMCP on or off for the live connection and reports whether
+// anything was sent to the server. Off tells the server to stop and declines
+// any later offer. On asks the server to start; if it agrees, the usual
+// handshake follows and EventGMCPEnabled is emitted.
+func (c *Conn) SetGMCP(on bool) bool {
+	c.gmcpMu.Lock()
+	defer c.gmcpMu.Unlock()
+	var msg []byte
+	if on {
+		c.gmcpWanted = true
+		if c.gmcpEnabled || c.gmcpAsked {
+			return false
+		}
+		c.gmcpAsked = true
+		msg = []byte{IAC, DO, OptGMCP}
+	} else {
+		c.gmcpWanted = false
+		c.gmcpAsked = false
+		if !c.gmcpEnabled {
+			return false
+		}
+		c.gmcpEnabled = false
+		// DONT stops a server that offered GMCP; WONT withdraws our own offer,
+		// for a server that enabled it that way round.
+		msg = []byte{IAC, DONT, OptGMCP, IAC, WONT, OptGMCP}
+	}
+	c.mu.Lock()
+	c.raw.Write(msg)
+	c.mu.Unlock()
+	return true
+}
+
+// GMCPEnabled reports whether the GMCP handshake is currently complete.
+func (c *Conn) GMCPEnabled() bool {
+	c.gmcpMu.Lock()
+	defer c.gmcpMu.Unlock()
+	return c.gmcpEnabled
 }
 
 // Send writes a line of text to the server (appends \r\n).
@@ -368,6 +418,22 @@ func (c *Conn) handleOption(cmd, opt byte, remaining []byte, idx *int) {
 		case OptEcho:
 			c.sendRaw([]byte{IAC, DO, opt})
 			c.emitLocked(Event{Kind: EventEchoOff})
+		case OptGMCP:
+			c.gmcpMu.Lock()
+			switch {
+			case !c.gmcpWanted:
+				c.sendRaw([]byte{IAC, DONT, opt})
+			case c.gmcpAsked:
+				// This WILL answers the DO that SetGMCP sent; replying with
+				// another DO could bounce back and forth forever.
+				c.gmcpAsked = false
+				c.enableGMCPLocked()
+			default:
+				// The standard handshake: the server offers GMCP and we accept.
+				c.sendRaw([]byte{IAC, DO, opt})
+				c.enableGMCPLocked()
+			}
+			c.gmcpMu.Unlock()
 		default:
 			c.sendRaw([]byte{IAC, DONT, opt})
 		}
@@ -376,19 +442,44 @@ func (c *Conn) handleOption(cmd, opt byte, remaining []byte, idx *int) {
 		case OptNAWS:
 			c.sendNAWS(200, 50)
 		case OptGMCP:
-			c.gmcpEnabled = true
-			c.SendGMCP("Core.Hello", []byte(`{"client":"golem","version":"1.0"}`))
-			c.emitLocked(Event{Kind: EventGMCPEnabled})
+			c.gmcpMu.Lock()
+			if c.gmcpWanted {
+				// The server accepted the WILL GMCP we sent on connect.
+				c.enableGMCPLocked()
+			} else {
+				c.sendRaw([]byte{IAC, WONT, opt})
+			}
+			c.gmcpMu.Unlock()
 		default:
 			c.sendRaw([]byte{IAC, WONT, opt})
 		}
 	case WONT:
-		if opt == OptEcho {
+		switch opt {
+		case OptEcho:
 			c.emitLocked(Event{Kind: EventEchoOn})
+		case OptGMCP:
+			// The server switched GMCP off (it does this around a copyover).
+			// Forget it was on, so its next WILL GMCP gets a full handshake.
+			c.gmcpMu.Lock()
+			c.gmcpEnabled = false
+			c.gmcpAsked = false
+			c.gmcpMu.Unlock()
 		}
 	case DONT:
 		// nothing to do
 	}
+}
+
+// enableGMCP switches GMCP on and greets the server. A server may both offer
+// GMCP (WILL) and accept our offer (DO); the greeting is only sent once.
+// Call with gmcpMu held.
+func (c *Conn) enableGMCPLocked() {
+	if c.gmcpEnabled {
+		return
+	}
+	c.gmcpEnabled = true
+	c.SendGMCP("Core.Hello", []byte(`{"client":"golem","version":"1.0"}`))
+	c.emitLocked(Event{Kind: EventGMCPEnabled})
 }
 
 func (c *Conn) handleSB(opt byte, data []byte) {
@@ -400,7 +491,13 @@ func (c *Conn) handleSB(opt byte, data []byte) {
 			// Remaining buffered bytes go into the zlib stream
 		}
 	case OptGMCP:
-		c.parseGMCP(data)
+		// Drop anything still in flight after the player turned GMCP off.
+		c.gmcpMu.Lock()
+		wanted := c.gmcpWanted
+		c.gmcpMu.Unlock()
+		if wanted {
+			c.parseGMCP(data)
+		}
 	}
 }
 
@@ -413,7 +510,9 @@ func (c *Conn) parseGMCP(data []byte) {
 	pkg := string(data[:i])
 	var payload []byte
 	if i < len(data) {
-		payload = data[i+1:]
+		// Copy: data is the shared subnegotiation buffer, which is reused for
+		// the next message before this event is read off the channel.
+		payload = append([]byte(nil), data[i+1:]...)
 	}
 	c.emitLocked(Event{Kind: EventGMCP, Package: pkg, Payload: payload})
 }

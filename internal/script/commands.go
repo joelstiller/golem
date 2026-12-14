@@ -544,6 +544,29 @@ func cmdGag(toks []Token, env Env) error {
 	return nil
 }
 
+// gmcp on|off     — turn GMCP on or off for this connection
+// gmcp show|hide  — print (or stop printing) the GMCP messages that arrive
+func cmdGmcp(toks []Token, env Env) error {
+	const usage = "gmcp: usage: gmcp on|off|show|hide"
+	ws := wordsBeforeBlock(toks)
+	if len(ws) != 1 {
+		return fmt.Errorf(usage)
+	}
+	switch strings.ToLower(ws[0]) {
+	case "on":
+		return env.SetGMCP(true)
+	case "off":
+		return env.SetGMCP(false)
+	case "show":
+		env.SetGMCPShow(true)
+	case "hide":
+		env.SetGMCPShow(false)
+	default:
+		return fmt.Errorf(usage)
+	}
+	return nil
+}
+
 // ── window / unwindow / capture ───────────────────────────────────────────
 
 // window clan              — open an empty side window

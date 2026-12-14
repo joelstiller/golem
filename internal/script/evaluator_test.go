@@ -2,6 +2,7 @@ package script
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -23,6 +24,7 @@ type richMockEnv struct {
 	repeatEnter bool
 	gag         bool
 	trace       bool
+	gmcpCalls   []string
 	pathCmds    []string
 	pathPos     int
 	pathTotal   int
@@ -135,6 +137,8 @@ func (m *richMockEnv) PathStatus() (int, int)  { return m.pathPos, m.pathTotal }
 func (m *richMockEnv) SetGag(on bool)          { m.gag = on }
 func (m *richMockEnv) SetRepeatEnter(on bool)  { m.repeatEnter = on }
 func (m *richMockEnv) SetTrace(on bool)        { m.trace = on }
+func (m *richMockEnv) SetGMCP(on bool) error   { m.gmcpCalls = append(m.gmcpCalls, map[bool]string{true: "on", false: "off"}[on]); return nil }
+func (m *richMockEnv) SetGMCPShow(on bool)     { m.gmcpCalls = append(m.gmcpCalls, map[bool]string{true: "show", false: "hide"}[on]) }
 
 // ── Evaluator.Run ─────────────────────────────────────────────────────────────
 
@@ -1152,3 +1156,27 @@ func (m *richMockEnv) WindowWrite(name, text string) error       { return nil }
 func (m *richMockEnv) CaptureLine(name string, keep bool) error  { return nil }
 func (m *richMockEnv) ScriptFileExists(path string) (string, bool) { return path, true }
 func (m *richMockEnv) Defined(kind, key string) (string, bool)   { return "", false }
+
+// ── gmcp ──────────────────────────────────────────────────────────────────────
+
+func TestGmcp_Subcommands(t *testing.T) {
+	env := newRichEnv()
+	if err := NewEvaluator().RunBlock("gmcp on\ngmcp OFF\ngmcp show\ngmcp hide", env); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(env.gmcpCalls, " "); got != "on off show hide" {
+		t.Errorf("got calls %q, want %q", got, "on off show hide")
+	}
+}
+
+func TestGmcp_BadUsage(t *testing.T) {
+	for _, src := range []string{"gmcp", "gmcp maybe", "gmcp on off"} {
+		env := newRichEnv()
+		if err := NewEvaluator().RunBlock(src, env); err == nil {
+			t.Errorf("%q: expected a usage error", src)
+		}
+		if len(env.gmcpCalls) != 0 {
+			t.Errorf("%q: unexpectedly changed GMCP: %v", src, env.gmcpCalls)
+		}
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golem/internal/alias"
@@ -53,6 +54,7 @@ type Session struct {
 	gag         bool
 	repeatEnter bool
 	trace       bool
+	gmcpShow    atomic.Bool // print incoming GMCP messages; off unless `gmcp show`
 
 	reflowBuf string // raw fragment buffered when server hard-wraps mid-word at col 80
 
@@ -105,6 +107,9 @@ func New(conn *telnet.Conn, output OutputFunc, m *mapper.Mapper) *Session {
 	}
 	s.output = s.emit
 	s.gmcpDisp = gmcp.New(func(pkg string, payload json.RawMessage) {
+		if !s.gmcpShow.Load() {
+			return
+		}
 		if len(payload) > 0 {
 			s.output(fmt.Sprintf("[GMCP] %s %s", pkg, payload))
 		} else {
@@ -127,8 +132,8 @@ func (s *Session) Run() {
 		case telnet.EventInfo:
 			s.output(ev.Line)
 		case telnet.EventGMCPEnabled:
-			s.conn.SendGMCP("Core.Supports.Set", []byte(`["Room 1", "Char 1", "Char.Skills 1", "Char.Items 1"]`))
-			s.output("[GMCP] enabled — requested Room, Char modules")
+			s.conn.SendGMCP("Core.Supports.Set", []byte(`["Room 1", "Char 1", "Char.Skills 1", "Char.Items 1", "Comm.Channel 1", "Group 1"]`))
+			s.output("[GMCP] enabled — requested Room, Char, Comm.Channel, Group modules")
 		case telnet.EventGMCP:
 			s.gmcpDisp.Dispatch(ev.Package, ev.Payload)
 		case telnet.EventError:
@@ -506,6 +511,38 @@ func (s *Session) PathClear()             { s.pathCmds = nil; s.pathPos = 0; s.p
 func (s *Session) PathOnEnd(action string) { s.pathEndAction = action }
 func (s *Session) PathStatus() (int, int)  { return s.pathPos, len(s.pathCmds) }
 func (s *Session) SetGag(on bool)          { s.gag = on }
+
+// SetGMCP turns GMCP on or off for the live connection only; the saved
+// setting that decides it at connect time is not touched.
+func (s *Session) SetGMCP(on bool) error {
+	if s.conn == nil {
+		return fmt.Errorf("gmcp: not connected")
+	}
+	sent := s.conn.SetGMCP(on)
+	switch {
+	case on && sent:
+		s.output("[GMCP] asking the server to turn it on")
+	case on && s.conn.GMCPEnabled():
+		s.output("[GMCP] already on")
+	case on:
+		s.output("[GMCP] already asked — the server has not answered")
+	case sent:
+		s.output("[GMCP] off for this session")
+	default:
+		s.output("[GMCP] already off")
+	}
+	return nil
+}
+
+// SetGMCPShow chooses whether incoming GMCP messages are printed.
+func (s *Session) SetGMCPShow(on bool) {
+	s.gmcpShow.Store(on)
+	if on {
+		s.output("[GMCP] showing messages")
+	} else {
+		s.output("[GMCP] hiding messages")
+	}
+}
 func (s *Session) SetRepeatEnter(on bool) {
 	s.repeatEnter = on
 	if on {
@@ -530,6 +567,7 @@ func (s *Session) Reset() {
 	s.pathEndAction = ""
 	s.gag       = false
 	s.trace     = false
+	s.gmcpShow.Store(false)
 	s.reflowBuf = ""
 	s.hidePrompt = false
 	s.outMu.Lock()

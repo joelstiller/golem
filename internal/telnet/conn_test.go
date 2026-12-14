@@ -217,6 +217,115 @@ func TestReadLoop_WillEORIsAccepted(t *testing.T) {
 	}
 }
 
+// Two GMCP messages arriving in one read must each keep their own payload; the
+// second used to overwrite the first, because both pointed at the same buffer.
+func TestReadLoop_BackToBackGMCPPayloadsStayIntact(t *testing.T) {
+	msg := func(body string) []byte {
+		b := append([]byte{IAC, SB, OptGMCP}, body...)
+		return append(b, IAC, SE)
+	}
+	vitals := `Char.Vitals {"hp":100,"maxhp":120,"mana":50}`
+	room := `Room.Info {"num":3001,"name":"Temple Square","exits":{"n":3002}}`
+	evs := feed(t, 0, append(msg(vitals), msg(room)...))
+
+	var got []string
+	for _, ev := range evs {
+		if ev.Kind == EventGMCP {
+			got = append(got, ev.Package+" "+string(ev.Payload))
+		}
+	}
+	if len(got) != 2 || got[0] != vitals || got[1] != room {
+		t.Errorf("got %q, want [%q %q]", got, vitals, room)
+	}
+}
+
+// A server that offers GMCP the standard way (WILL GMCP) must be accepted with
+// DO GMCP followed by one Core.Hello, even if it also sends DO GMCP.
+func TestReadLoop_WillGMCPIsAccepted(t *testing.T) {
+	client, server := net.Pipe()
+	c := Wrap(client)
+	defer c.Close()
+
+	enabled := make(chan int, 1)
+	go func() {
+		n := 0
+		for ev := range c.Events {
+			if ev.Kind == EventGMCPEnabled {
+				n++
+			}
+		}
+		enabled <- n
+	}()
+	go func() {
+		server.Write([]byte{IAC, WILL, OptGMCP})
+		server.Write([]byte{IAC, DO, OptGMCP})
+		server.Write([]byte("done\n"))
+	}()
+
+	hello := append([]byte{IAC, SB, OptGMCP}, []byte(`Core.Hello {"client":"golem","version":"1.0"}`)...)
+	hello = append(hello, IAC, SE)
+	want := append([]byte{IAC, DO, OptGMCP}, hello...)
+	got := make([]byte, len(want))
+	server.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(server, got); err != nil {
+		t.Fatalf("no full reply to WILL GMCP: %v (got % x)", err, got)
+	}
+	if string(got) != string(want) {
+		t.Errorf("replied %q, want %q", got, want)
+	}
+
+	// Nothing more may follow: the later DO GMCP must not trigger a second hello.
+	server.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
+	if n, _ := server.Read(make([]byte, 64)); n != 0 {
+		t.Errorf("unexpected %d extra bytes after the hello", n)
+	}
+	server.Close()
+	if n := <-enabled; n != 1 {
+		t.Errorf("EventGMCPEnabled emitted %d times, want 1", n)
+	}
+}
+
+// Around a copyover the server sends WONT GMCP and later WILL GMCP again. The
+// second offer must get the full handshake (DO + Core.Hello + enabled event),
+// or the server is left with GMCP on and no module list.
+func TestReadLoop_GMCPReenabledAfterWont(t *testing.T) {
+	client, server := net.Pipe()
+	c := Wrap(client)
+	defer c.Close()
+
+	enabled := make(chan int, 1)
+	go func() {
+		n := 0
+		for ev := range c.Events {
+			if ev.Kind == EventGMCPEnabled {
+				n++
+			}
+		}
+		enabled <- n
+	}()
+	go func() {
+		server.Write([]byte{IAC, WILL, OptGMCP})
+		server.Write([]byte{IAC, WONT, OptGMCP})
+		server.Write([]byte{IAC, WILL, OptGMCP})
+	}()
+
+	once := append([]byte{IAC, DO, OptGMCP, IAC, SB, OptGMCP}, []byte(`Core.Hello {"client":"golem","version":"1.0"}`)...)
+	once = append(once, IAC, SE)
+	want := append(append([]byte(nil), once...), once...)
+	got := make([]byte, len(want))
+	server.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(server, got); err != nil {
+		t.Fatalf("second handshake incomplete: %v (got %q)", err, got)
+	}
+	if string(got) != string(want) {
+		t.Errorf("replied %q, want %q", got, want)
+	}
+	server.Close()
+	if n := <-enabled; n != 2 {
+		t.Errorf("EventGMCPEnabled emitted %d times, want 2", n)
+	}
+}
+
 // The idle timer runs on its own goroutine; make sure a flush racing the close
 // of Events cannot send on a closed channel. Run with -race.
 func TestReadLoop_NoSendAfterClose(t *testing.T) {
@@ -231,4 +340,105 @@ func TestReadLoop_NoSendAfterClose(t *testing.T) {
 		}
 	}
 	time.Sleep(2 * promptIdle) // let any stale timer fire into the void
+}
+
+// ── GMCP on/off ───────────────────────────────────────────────────────────────
+
+var gmcpHello = append(append([]byte{IAC, SB, OptGMCP}, []byte(`Core.Hello {"client":"golem","version":"1.0"}`)...), IAC, SE)
+
+// expect reads exactly len(want) bytes from the server side and compares them.
+func expect(t *testing.T, server net.Conn, what string, want []byte) {
+	t.Helper()
+	got := make([]byte, len(want))
+	server.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(server, got); err != nil {
+		t.Fatalf("%s: %v (got %q)", what, err, got)
+	}
+	if string(got) != string(want) {
+		t.Fatalf("%s: got %q, want %q", what, got, want)
+	}
+}
+
+// expectSilence checks that the client sends nothing more for a short while.
+func expectSilence(t *testing.T, server net.Conn, what string) {
+	t.Helper()
+	server.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+	if n, _ := server.Read(make([]byte, 64)); n != 0 {
+		t.Fatalf("%s: client sent %d unexpected bytes", what, n)
+	}
+}
+
+// With GMCP switched off in the settings, every offer is declined.
+func TestGMCP_OffDeclinesServerOffer(t *testing.T) {
+	client, server := net.Pipe()
+	c := wrap(client, false)
+	defer c.Close()
+
+	go server.Write([]byte{IAC, WILL, OptGMCP})
+	expect(t, server, "reply to WILL GMCP", []byte{IAC, DONT, OptGMCP})
+	go server.Write([]byte{IAC, DO, OptGMCP})
+	expect(t, server, "reply to DO GMCP", []byte{IAC, WONT, OptGMCP})
+	if c.GMCPEnabled() {
+		t.Error("GMCP reported enabled after declining")
+	}
+}
+
+// Turning GMCP off mid-session tells the server to stop, drops messages still
+// in flight, and declines a later offer.
+func TestGMCP_SetOffStopsServer(t *testing.T) {
+	client, server := net.Pipe()
+	c := Wrap(client)
+	defer c.Close()
+
+	go server.Write([]byte{IAC, WILL, OptGMCP})
+	expect(t, server, "handshake", append([]byte{IAC, DO, OptGMCP}, gmcpHello...))
+
+	sent := make(chan bool, 1)
+	go func() { sent <- c.SetGMCP(false) }()
+	expect(t, server, "SetGMCP(false)", []byte{IAC, DONT, OptGMCP, IAC, WONT, OptGMCP})
+	if !<-sent {
+		t.Error("SetGMCP(false) reported nothing sent")
+	}
+	if c.GMCPEnabled() {
+		t.Error("GMCP still enabled after SetGMCP(false)")
+	}
+	if c.SetGMCP(false) {
+		t.Error("second SetGMCP(false) sent something")
+	}
+
+	late := append(append([]byte{IAC, SB, OptGMCP}, []byte(`Room.Info {"num":1}`)...), IAC, SE)
+	go server.Write(append(late, IAC, WILL, OptGMCP))
+	expect(t, server, "reply to later WILL GMCP", []byte{IAC, DONT, OptGMCP})
+
+	c.Close()
+	for ev := range c.Events {
+		if ev.Kind == EventGMCP {
+			t.Errorf("GMCP message delivered after it was turned off: %s", ev.Package)
+		}
+	}
+}
+
+// Turning GMCP on mid-session asks the server (DO). Its WILL answer completes
+// the handshake with one hello and no second DO, which could loop forever.
+func TestGMCP_SetOnAsksServer(t *testing.T) {
+	client, server := net.Pipe()
+	c := wrap(client, false)
+	defer c.Close()
+
+	sent := make(chan bool, 1)
+	go func() { sent <- c.SetGMCP(true) }()
+	expect(t, server, "SetGMCP(true)", []byte{IAC, DO, OptGMCP})
+	if !<-sent {
+		t.Error("SetGMCP(true) reported nothing sent")
+	}
+	if c.SetGMCP(true) {
+		t.Error("second SetGMCP(true) asked again before the server answered")
+	}
+
+	go server.Write([]byte{IAC, WILL, OptGMCP})
+	expect(t, server, "hello after server's WILL", gmcpHello)
+	expectSilence(t, server, "after hello")
+	if !c.GMCPEnabled() {
+		t.Error("GMCP not enabled after the server agreed")
+	}
 }

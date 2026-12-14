@@ -52,6 +52,11 @@ type Env interface {
 	SetRepeatEnter(on bool)
 	SetTrace(on bool)
 
+	// SetGMCP turns GMCP on or off for the live connection.
+	SetGMCP(on bool) error
+	// SetGMCPShow chooses whether incoming GMCP messages are printed.
+	SetGMCPShow(on bool)
+
 	WindowOpen(name string) error
 	WindowClose(name string) error
 	WindowWrite(name, text string) error
@@ -311,6 +316,8 @@ func (e *Evaluator) execStmt(toks []Token, env Env) error {
 		return cmdGag(rest, env)
 	case "trace":
 		return cmdTrace(rest, env)
+	case "gmcp":
+		return cmdGmcp(rest, env)
 	case "window":
 		return cmdWindow(rest, env)
 	case "unwindow":

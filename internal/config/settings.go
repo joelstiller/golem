@@ -20,6 +20,8 @@ type Settings struct {
 	AutoEnterGame   bool   `json:"auto_enter_game"`
 	// DisableGMCP is inverted so that settings saved before it existed keep GMCP on.
 	DisableGMCP bool `json:"disable_gmcp"`
+	// HealthBars is "off" (or empty), "me" or "group".
+	HealthBars string `json:"health_bars"`
 }
 
 func DefaultSettings() Settings {

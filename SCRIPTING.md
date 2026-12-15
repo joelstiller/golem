@@ -507,6 +507,82 @@ gmcp hide    // stop printing them (the default) — the data still arrives
 `[GMCP] enabled`. Put `gmcp show` in your startup script if you always want to
 see the messages.
 
+### Reacting to GMCP messages
+
+`gmcp <Package> { action }` runs the action every time the server sends that
+message. Inside the action, `$gmcp.<field>` reads a field of the message.
+
+```
+gmcp Comm.Channel.Text {
+    window $gmcp.channel {$gmcp.talker: $gmcp.text}
+}
+
+gmcp Char.Vitals {
+    if $gmcp.hp < 200 { bell alert }
+}
+```
+
+- `gmcp Char { ... }` also fires for everything below it (`Char.Vitals`,
+  `Char.Status`, ...), and `gmcp * { ... }` fires for every message.
+  `$gmcp_package` holds the name of the message being handled.
+- Defining a handler for the same package again replaces it.
+  `ungmcp Room.Info` removes one. `show gmcp` lists your handlers and the
+  packages the server has sent so far.
+- Every matching handler runs, unlike triggers, where only one fires per line.
+- Field names depend on the server. Use `gmcp show` to see what it sends.
+
+GMCP data arrives in addition to the normal text, so a channel line still
+appears in the main terminal unless the server leaves it out or a trigger
+moves it with `capture`.
+
+### Reading GMCP data anywhere
+
+Golem remembers the latest message of every package, so any alias, trigger or
+timer can read it by its full name:
+
+```
+alias hp { echo $gmcp.Char.Vitals.hp of $gmcp.Char.Vitals.maxhp }
+
+trigger { ^You are hungry. } {
+    if $gmcp.Char.Vitals.hp > 500 { eat bread }
+}
+```
+
+| You write | You get |
+|-----------|---------|
+| `$gmcp.Room.Info.name` | a field |
+| `$gmcp.Room.Info.exits.n` | a field inside a field |
+| `$gmcp.Group.Info.members.count` | how many items a list has |
+| `$gmcp.Group.Info.members.2.name` | a field of the second item (lists count from 1) |
+| `$gmcp.Room.Info.exits` | the whole value, as JSON |
+| `${gmcp.Char.Vitals.hp}hp` | braces separate it from the text that follows |
+
+Anything the server has not sent is empty text. True/false values read as
+`true` and `false`.
+
+### Health bars
+
+Golem can draw health bars across the top of the terminal from the GMCP data:
+your name with a bar showing the percentage of hit points you have left, and
+optionally one for each member of your group.
+
+```
+bars me      // a bar for you
+bars group   // you and everyone grouped with you
+bars off     // no bars
+bars         // say which is set
+```
+
+The usual choice lives in Settings → Health bars; the `bars` command changes it
+for the current session, so a character's startup script can pick its own.
+
+- The bar is green above 50%, yellow above 25% and red below that. Hover over
+  it for the exact numbers.
+- Your own bar updates the moment your hit points change. Group members update
+  every few seconds, which is how often the server sends them.
+- A ★ marks the group leader, and members who are not in your room are dimmed.
+- Bars need GMCP. With GMCP off, or on a server without it, nothing is shown.
+
 ---
 
 ## Miscellaneous
@@ -518,6 +594,8 @@ read combat.gs                      // load and run another script file
 show aliases                        // show aliases / triggers / variables
 show triggers
 show vars
+show gmcp                           // GMCP handlers and packages received
+bars                                // which health-bar mode is set
 ```
 
 ---

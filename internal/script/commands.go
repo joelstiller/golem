@@ -442,12 +442,15 @@ func cmdShow(toks []Token, env Env) error {
 		env.Echo(env.ListHighlights())
 	case "bind", "binds":
 		env.Echo(env.ListBinds())
+	case "gmcp":
+		env.Echo(env.ListGMCPHandlers())
 	default:
 		env.Echo(env.ListAliases())
 		env.Echo(env.ListTriggers())
 		env.Echo(env.ListVariables())
 		env.Echo(env.ListHighlights())
 		env.Echo(env.ListBinds())
+		env.Echo(env.ListGMCPHandlers())
 	}
 	return nil
 }
@@ -544,11 +547,20 @@ func cmdGag(toks []Token, env Env) error {
 	return nil
 }
 
-// gmcp on|off     — turn GMCP on or off for this connection
-// gmcp show|hide  — print (or stop printing) the GMCP messages that arrive
+// gmcp on|off            — turn GMCP on or off for this connection
+// gmcp show|hide         — print (or stop printing) the GMCP messages that arrive
+// gmcp Room.Info {body}  — run body whenever that GMCP message arrives
 func cmdGmcp(toks []Token, env Env) error {
-	const usage = "gmcp: usage: gmcp on|off|show|hide"
+	const usage = "gmcp: usage: gmcp on|off|show|hide, or gmcp <Package> { action }"
 	ws := wordsBeforeBlock(toks)
+	bs := allBlocks(toks)
+	if len(bs) > 0 {
+		if len(ws) != 1 || len(bs) != 1 {
+			return fmt.Errorf(usage)
+		}
+		env.AddGMCPHandler(ws[0], bs[0])
+		return nil
+	}
 	if len(ws) != 1 {
 		return fmt.Errorf(usage)
 	}
@@ -565,6 +577,30 @@ func cmdGmcp(toks []Token, env Env) error {
 		return fmt.Errorf(usage)
 	}
 	return nil
+}
+
+// ungmcp Room.Info — remove the handler for that GMCP message
+func cmdUngmcp(toks []Token, env Env) error {
+	ws := wordsBeforeBlock(toks)
+	if len(ws) != 1 {
+		return fmt.Errorf("ungmcp: usage: ungmcp <Package>")
+	}
+	env.RemoveGMCPHandler(ws[0])
+	return nil
+}
+
+// bars off|me|group — health bars across the top of the terminal (needs GMCP)
+// bars              — say which is set
+func cmdBars(toks []Token, env Env) error {
+	ws := wordsBeforeBlock(toks)
+	switch len(ws) {
+	case 0:
+		env.Echo("[bars] " + env.BarsMode())
+		return nil
+	case 1:
+		return env.SetBars(ws[0])
+	}
+	return fmt.Errorf("bars: usage: bars off|me|group")
 }
 
 // ── window / unwindow / capture ───────────────────────────────────────────

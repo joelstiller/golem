@@ -60,6 +60,11 @@ func (m *mockEnv) SetRepeatEnter(on bool)                                {}
 func (m *mockEnv) SetTrace(on bool)                                      {}
 func (m *mockEnv) SetGMCP(on bool) error                                 { return nil }
 func (m *mockEnv) SetGMCPShow(on bool)                                   {}
+func (m *mockEnv) SetBars(mode string) error                             { return nil }
+func (m *mockEnv) BarsMode() string                                      { return "off" }
+func (m *mockEnv) AddGMCPHandler(pkg, action string)                     {}
+func (m *mockEnv) RemoveGMCPHandler(pkg string)                          {}
+func (m *mockEnv) ListGMCPHandlers() string                              { return "" }
 
 // ── repeat ────────────────────────────────────────────────────────────────
 

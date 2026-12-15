@@ -423,6 +423,51 @@ input[type=number] { width: 80px; }
 .menu-btn:hover { background: var(--bg-card); color: var(--text); }
 .menu-btn-danger:hover { color: #ff5555; background: rgba(255,85,85,0.08); }
 
+/* ── Health bars ──────────────────────────────────────────────────── */
+#bars {
+  flex-shrink: 0;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  padding: 4px 8px;
+  background: var(--bg-mid);
+  border-bottom: 1px solid var(--border);
+  user-select: none;
+}
+
+.hbar {
+  position: relative;
+  flex: 1 1 170px;
+  min-width: 0;
+  height: 20px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 8px;
+  background: #1c1c1c;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+  overflow: hidden;
+  font-size: 12px;
+  line-height: 1;
+  color: #f0f0f0;
+}
+.hbar-fill {
+  position: absolute;
+  inset: 0 auto 0 0;
+  transition: width 0.25s ease, background-color 0.25s ease;
+}
+.hbar-ok   .hbar-fill { background: #1f7a45; }
+.hbar-warn .hbar-fill { background: #8a6d12; }
+.hbar-low  .hbar-fill { background: #9c2b2b; }
+
+.hbar-name, .hbar-pct { position: relative; text-shadow: 0 1px 2px #000; }
+.hbar-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
+.hbar-pct  { flex-shrink: 0; font-variant-numeric: tabular-nums; }
+.hbar-self { border-color: #4a4a4a; }
+.hbar-self .hbar-name { font-weight: 600; }
+.hbar-away { opacity: 0.45; }
+
 /* ── Terminal body (output + map panel) ───────────────────────────── */
 #terminal-body {
   display: flex;

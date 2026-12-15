@@ -3,19 +3,20 @@ package mapper
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"os"
-	"regexp"
+	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 )
 
 // Room is a single location in the MUD world.
 type Room struct {
-	ID     int            `json:"id"`
-	Name   string         `json:"name"`
-	ZoneID int            `json:"zone_id"`
-	Exits  map[string]int `json:"exits"` // canonical exit label → dest room ID (0 = unvisited)
+	ID      int            `json:"id"`
+	Name    string         `json:"name"`
+	ZoneID  int            `json:"zone_id"`
+	Exits   map[string]int `json:"exits"` // canonical exit label → dest room ID (0 = unknown)
+	Terrain string         `json:"terrain,omitempty"`
 }
 
 // MobEntry records a mob's display name and its spawn room, loaded from mapgen output.
@@ -26,10 +27,15 @@ type MobEntry struct {
 
 type mapFile struct {
 	Rooms     map[int]*Room  `json:"rooms"`
-	ZoneNames map[int]string `json:"zone_names"`
+	ZoneNames map[int]string `json:"zone_names"` // names the player gave zones
+	// ServerZones are the zone names the server reported; a player's own
+	// name for a zone wins over these.
+	ServerZones map[int]string `json:"server_zone_names,omitempty"`
 }
 
-// Mapper tracks the world map as the player explores.
+// Mapper tracks the world map as the player explores. Rooms come from the
+// server's GMCP Room.Info messages, which carry the room number and where each
+// exit leads, so nothing is guessed from the text.
 type Mapper struct {
 	mu   sync.RWMutex
 	data mapFile
@@ -37,22 +43,81 @@ type Mapper struct {
 
 	mobIndex []MobEntry // loaded from <mappath>.mobs.json, never written by the mapper
 
-	// transient parse state
-	currentID     int
-	cmdQueue      []string // FIFO of pending movement commands awaiting server responses
-	pendingName   string   // candidate room name (first bold/plain line after prompt)
-	pendingExits  []string // exits from "Exits: ..." line
-	pendingZoneID int      // zone ID parsed from prompt
+	currentID int
+
+	// An "enter <thing>" the player just sent, waiting to see where it leads.
+	enterCmd  string
+	enterFrom int
+	enterAt   time.Time
+	now       func() time.Time
 }
 
-var (
-	roomIDRe = regexp.MustCompile(`RoomID:(\d+)`)
-	zoneIDRe = regexp.MustCompile(`Zone:(\d+)`)
-	exitsRe  = regexp.MustCompile(`(?i)^Exits:\s*(.*)`)
-	ansiRE   = regexp.MustCompile(`\x1b\[[0-9;]*[a-zA-Z]`)
-)
+// enterWindow is how long after an "enter" command a room change is still
+// taken to be its result.
+const enterWindow = 3 * time.Second
 
-// canonicalDir maps player input to the exit label the server uses.
+// CommandSent is told every line the player sends. Portals and other things
+// you "enter" are not among a room's exits in Room.Info, so they are learned
+// by watching: the command is remembered, and if the player then lands in a
+// room that no ordinary exit leads to, it is recorded as an exit of that name.
+//
+// "enter portal" is never recorded: that is how spell portals are entered,
+// and those vanish and lead somewhere different each time.
+func (m *Mapper) CommandSent(cmd string) {
+	fields := strings.Fields(strings.ToLower(cmd))
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(fields) < 2 || len(fields[0]) < 3 || !strings.HasPrefix("enter", fields[0]) {
+		return
+	}
+	label := "enter " + strings.Join(fields[1:], " ")
+	if label == "enter portal" || m.currentID == 0 {
+		m.enterCmd = ""
+		return
+	}
+	m.enterCmd, m.enterFrom, m.enterAt = label, m.currentID, m.now()
+}
+
+// linkEntered records a pending "enter" as an exit from the room it was typed
+// in to the room the player arrived in. Call with m.mu held, before currentID
+// is updated. Reports whether the map changed.
+func (m *Mapper) linkEntered(newID int) bool {
+	cmd, from := m.enterCmd, m.enterFrom
+	m.enterCmd = ""
+	if cmd == "" || from != m.currentID || newID == from || m.now().Sub(m.enterAt) > enterWindow {
+		return false
+	}
+	room := m.data.Rooms[from]
+	if room == nil {
+		return false
+	}
+	// If an ordinary exit leads there, the player most likely just walked.
+	for dir, dest := range room.Exits {
+		if dest == newID && dir != cmd {
+			return false
+		}
+	}
+	if room.Exits[cmd] == newID {
+		return false
+	}
+	room.Exits[cmd] = newID
+	return true
+}
+
+// Info is one GMCP Room.Info message.
+type Info struct {
+	Num int
+	// Visible is false when the server sent only the room number because the
+	// player cannot see (dark room, blind, asleep). The rest is then empty.
+	Visible bool
+	Name    string
+	Zone    string // the server's name for the zone
+	ZoneNum int
+	Terrain string
+	Exits   map[string]int // n/e/s/w/u/d (or full names) → destination room number
+}
+
+// canonicalDir maps the server's exit keys to the labels the map stores.
 var canonicalDir = map[string]string{
 	"n": "north", "north": "north",
 	"s": "south", "south": "south",
@@ -62,43 +127,15 @@ var canonicalDir = map[string]string{
 	"d": "down", "down": "down",
 }
 
-// oppositeDir maps a canonical direction to its reverse.
-var oppositeDir = map[string]string{
-	"north": "south", "south": "north",
-	"east": "west", "west": "east",
-	"up": "down", "down": "up",
-}
-
-// specialExitPrefixes are verb prefixes for non-directional movement.
-var specialExitPrefixes = []string{"enter ", "go ", "climb ", "swim ", "crawl ", "jump "}
-
-// noMapCommands are commands that physically move the player but must NOT be
-// recorded as persistent map exits. Mage portals are cast-and-gone — their
-// destinations change each cast, so storing them pollutes the map with false
-// cross-world shortcuts.
-var noMapCommands = map[string]bool{
-	"enter portal": true,
-}
-
-// isDarkName reports whether a room name is a darkness placeholder.
-func isDarkName(name string) bool {
-	return strings.Contains(strings.ToLower(name), "pitch black")
-}
-
-// standaloneMovementVerbs are single-word commands that move the player.
-var standaloneMovementVerbs = map[string]bool{
-	"leave": true,
-	"exit":  true,
-	"out":   true,
-}
-
 // New loads (or creates) a map stored at path.
 func New(path string) *Mapper {
 	m := &Mapper{
 		path: path,
+		now:  time.Now,
 		data: mapFile{
-			Rooms:     make(map[int]*Room),
-			ZoneNames: make(map[int]string),
+			Rooms:       make(map[int]*Room),
+			ZoneNames:   make(map[int]string),
+			ServerZones: make(map[int]string),
 		},
 	}
 	m.load()
@@ -106,81 +143,65 @@ func New(path string) *Mapper {
 	return m
 }
 
-// CommandSent is called whenever the player sends a line to the server.
-// Movement commands are queued so that rapid fastwalk sequences are processed
-// correctly in order. All other commands queue "" so their prompts are consumed
-// without dequeuing a pending movement direction.
-func (m *Mapper) CommandSent(cmd string) {
-	lower := strings.ToLower(strings.TrimSpace(cmd))
-
-	if canon, ok := canonicalDir[lower]; ok {
-		m.mu.Lock()
-		m.cmdQueue = append(m.cmdQueue, canon)
-		m.mu.Unlock()
-		return
+// RoomInfo records the room the player is now in. It reports whether the
+// player's position or anything on the map changed.
+func (m *Mapper) RoomInfo(info Info) bool {
+	if info.Num <= 0 {
+		return false
 	}
-
-	for _, pfx := range specialExitPrefixes {
-		if strings.HasPrefix(lower, pfx) {
-			// Treat portal casts as non-movement so they don't create map exits.
-			if noMapCommands[lower] {
-				break
-			}
-			m.mu.Lock()
-			m.cmdQueue = append(m.cmdQueue, lower)
-			m.mu.Unlock()
-			return
-		}
-	}
-
-	if standaloneMovementVerbs[lower] {
-		m.mu.Lock()
-		m.cmdQueue = append(m.cmdQueue, lower)
-		m.mu.Unlock()
-		return
-	}
-
-	// look, loot, where, save, any other command — all generate a prompt.
-	// Queue "" so the prompt is consumed without stealing a movement direction.
-	m.mu.Lock()
-	m.cmdQueue = append(m.cmdQueue, "")
-	m.mu.Unlock()
-}
-
-// Line is called with each raw (ANSI-intact) line received from the server.
-func (m *Mapper) Line(line string) {
-	trimmed := strings.TrimSpace(ansiRE.ReplaceAllString(line, ""))
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if trimmed == "" {
-		return
-	}
-
-	// Exits line — checked before name capture so "Exits: ..." is never
-	// mistaken for a room name.
-	if sub := exitsRe.FindStringSubmatch(trimmed); sub != nil {
-		m.pendingExits = strings.Fields(sub[1])
-		return
-	}
-
-	// Prompt: room ID signals end of room block.
-	if sub := roomIDRe.FindStringSubmatch(trimmed); sub != nil {
-		var id int
-		fmt.Sscanf(sub[1], "%d", &id)
-		if zsub := zoneIDRe.FindStringSubmatch(trimmed); zsub != nil {
-			fmt.Sscanf(zsub[1], "%d", &m.pendingZoneID)
+	moved := m.currentID != info.Num
+	dirty := moved && m.linkEntered(info.Num)
+	m.currentID = info.Num
+	if !info.Visible {
+		// We know where we are but not what it looks like, so the room
+		// itself is left alone.
+		if dirty {
+			m.save()
 		}
-		m.finalise(id)
-		return
+		return moved
 	}
 
-	// Room name: only accept bold-formatted lines (server sends room names as
-	// ESC[1m bold; mob movement messages and other output are plain text).
-	if m.pendingName == "" && strings.Contains(line, "\x1b[1m") {
-		m.pendingName = trimmed
+	room := m.data.Rooms[info.Num]
+	if room == nil {
+		room = &Room{ID: info.Num, Exits: make(map[string]int)}
+		m.data.Rooms[info.Num] = room
+		dirty = true
 	}
+	if room.Exits == nil {
+		room.Exits = make(map[string]int)
+	}
+	if info.Name != "" && room.Name != info.Name {
+		room.Name, dirty = info.Name, true
+	}
+	if room.ZoneID != info.ZoneNum {
+		room.ZoneID, dirty = info.ZoneNum, true
+	}
+	if info.Terrain != "" && room.Terrain != info.Terrain {
+		room.Terrain, dirty = info.Terrain, true
+	}
+	if info.Zone != "" && m.data.ServerZones[info.ZoneNum] != info.Zone {
+		m.data.ServerZones[info.ZoneNum], dirty = info.Zone, true
+	}
+	// Exits the server lists are set to where it says they lead. Exits it does
+	// not list are kept: a closed secret door drops out of the list without
+	// the passage having gone anywhere.
+	for key, dest := range info.Exits {
+		dir, ok := canonicalDir[strings.ToLower(key)]
+		if !ok {
+			dir = strings.ToLower(key)
+		}
+		if dest > 0 && room.Exits[dir] != dest {
+			room.Exits[dir], dirty = dest, true
+		}
+	}
+
+	if dirty {
+		m.save()
+	}
+	return moved || dirty
 }
 
 // CurrentID returns the room ID the player is currently in (0 if unknown).
@@ -196,7 +217,7 @@ func (m *Mapper) Rooms() map[int]*Room {
 	defer m.mu.RUnlock()
 	out := make(map[int]*Room, len(m.data.Rooms))
 	for id, r := range m.data.Rooms {
-		cp := &Room{ID: r.ID, Name: r.Name, ZoneID: r.ZoneID, Exits: make(map[string]int, len(r.Exits))}
+		cp := &Room{ID: r.ID, Name: r.Name, ZoneID: r.ZoneID, Terrain: r.Terrain, Exits: make(map[string]int, len(r.Exits))}
 		for k, v := range r.Exits {
 			cp.Exits[k] = v
 		}
@@ -205,11 +226,15 @@ func (m *Mapper) Rooms() map[int]*Room {
 	return out
 }
 
-// ZoneNames returns a copy of all user-assigned zone names keyed by zone ID.
+// ZoneNames returns the display name of every named zone: the server's name,
+// or the player's own where they set one.
 func (m *Mapper) ZoneNames() map[int]string {
 	m.mu.RLock()
 	defer m.mu.RUnlock()
-	out := make(map[int]string, len(m.data.ZoneNames))
+	out := make(map[int]string, len(m.data.ServerZones)+len(m.data.ZoneNames))
+	for k, v := range m.data.ServerZones {
+		out[k] = v
+	}
 	for k, v := range m.data.ZoneNames {
 		out[k] = v
 	}
@@ -239,7 +264,8 @@ func (m *Mapper) loadMobIndex() {
 	}
 }
 
-// SetZoneName assigns a display name to a zone ID, persisting the change.
+// SetZoneName gives a zone the player's own name; an empty name goes back to
+// the server's.
 func (m *Mapper) SetZoneName(zoneID int, name string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -254,108 +280,6 @@ func (m *Mapper) SetZoneName(zoneID int, name string) {
 	m.save()
 }
 
-// hasPendingMovement reports whether any real movement direction is still
-// waiting in the command queue.
-func (m *Mapper) hasPendingMovement() bool {
-	for _, c := range m.cmdQueue {
-		if c != "" {
-			return true
-		}
-	}
-	return false
-}
-
-// finalise is called (under lock) when a room ID arrives in the prompt.
-func (m *Mapper) finalise(newID int) {
-	if newID == 0 {
-		return
-	}
-
-	prevID := m.currentID
-
-	// Dequeue the command that produced this room response.
-	var cmd string
-	if len(m.cmdQueue) > 0 {
-		cmd, m.cmdQueue = m.cmdQueue[0], m.cmdQueue[1:]
-	}
-
-	// Ensure the room exists. Never create a new room entry if no Exits: line
-	// was seen — this prevents error messages (movement blocked, etc.) from
-	// creating ghost rooms with empty exits.
-	room := m.data.Rooms[newID]
-	if room == nil {
-		if m.pendingExits == nil {
-			m.currentID = newID
-			m.pendingName = ""
-			m.pendingZoneID = 0
-			return
-		}
-		room = &Room{ID: newID, Exits: make(map[string]int)}
-		m.data.Rooms[newID] = room
-	}
-
-	// Only store the room name when it comes from a valid room description:
-	// — we moved to a new room, OR
-	// — a non-movement command (look) fired with no movement pending.
-	// Skip when movement was blocked (pendingName = error message) or when a
-	// loot/where prompt precedes a movement (pendingName = incidental bold line).
-	if m.pendingName != "" && (newID != prevID || (cmd == "" && !m.hasPendingMovement())) {
-		if room.Name == "" || (isDarkName(room.Name) && !isDarkName(m.pendingName)) {
-			room.Name = m.pendingName
-		}
-	}
-
-	// Zone ID is always authoritative from the server.
-	if m.pendingZoneID != 0 {
-		room.ZoneID = m.pendingZoneID
-	}
-
-	// Merge exits: add newly seen exits without clobbering known destinations.
-	for _, dir := range m.pendingExits {
-		if _, known := room.Exits[dir]; !known {
-			room.Exits[dir] = 0
-		}
-	}
-
-	// Link previous room → this room if we moved directionally.
-	if prevID != 0 && newID != prevID && cmd != "" {
-		linkOK := true
-		prev := m.data.Rooms[prevID]
-		if prev != nil {
-			_, dirKnown := prev.Exits[cmd]
-			_, isCanonical := oppositeDir[cmd] // canonical dirs have an opposite
-			// For canonical directions (n/s/e/w/u/d), only record if prev's
-			// Exits line already listed this direction. This prevents a desynced
-			// command queue from writing exits the server never said existed.
-			// Special exits (leave, enter ship, etc.) are always recorded.
-			if dirKnown || !isCanonical || len(prev.Exits) == 0 {
-				prev.Exits[cmd] = newID
-			} else {
-				linkOK = false
-			}
-		}
-		if linkOK {
-			if opp, ok := oppositeDir[cmd]; ok {
-				if existing := room.Exits[opp]; existing == 0 {
-					room.Exits[opp] = prevID
-				}
-			}
-		}
-	}
-
-	m.currentID = newID
-	m.pendingName = ""
-	m.pendingExits = nil
-	m.pendingZoneID = 0
-
-	// Blocked movement — discard remaining queued commands.
-	if newID == prevID && cmd != "" {
-		m.cmdQueue = m.cmdQueue[:0]
-	}
-
-	m.save()
-}
-
 func (m *Mapper) load() {
 	data, err := os.ReadFile(m.path)
 	if err != nil {
@@ -363,8 +287,11 @@ func (m *Mapper) load() {
 	}
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	if err := json.Unmarshal(data, &m.data); err != nil {
-		m.data = mapFile{Rooms: make(map[int]*Room)}
+		m.data = mapFile{Rooms: make(map[int]*Room), ZoneNames: make(map[int]string), ServerZones: make(map[int]string)}
 		return
+	}
+	if m.data.ServerZones == nil {
+		m.data.ServerZones = make(map[int]string)
 	}
 	if m.data.Rooms == nil {
 		m.data.Rooms = make(map[int]*Room)
@@ -379,5 +306,14 @@ func (m *Mapper) save() {
 	if err != nil {
 		return
 	}
-	os.WriteFile(m.path, data, 0o644) //nolint:errcheck
+	// Write beside the map and rename over it, so a crash mid-write cannot
+	// leave a half-written map behind.
+	os.MkdirAll(filepath.Dir(m.path), 0o755) //nolint:errcheck
+	tmp := m.path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return
+	}
+	if err := os.Rename(tmp, m.path); err != nil {
+		os.Remove(tmp) //nolint:errcheck
+	}
 }

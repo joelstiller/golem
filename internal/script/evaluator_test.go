@@ -139,6 +139,14 @@ func (m *richMockEnv) SetRepeatEnter(on bool)  { m.repeatEnter = on }
 func (m *richMockEnv) SetTrace(on bool)        { m.trace = on }
 func (m *richMockEnv) SetGMCP(on bool) error   { m.gmcpCalls = append(m.gmcpCalls, map[bool]string{true: "on", false: "off"}[on]); return nil }
 func (m *richMockEnv) SetGMCPShow(on bool)     { m.gmcpCalls = append(m.gmcpCalls, map[bool]string{true: "show", false: "hide"}[on]) }
+func (m *richMockEnv) SetBars(mode string) error {
+	if mode != "off" && mode != "me" && mode != "group" {
+		return fmt.Errorf("bars: bad mode %q", mode)
+	}
+	m.gmcpCalls = append(m.gmcpCalls, "bars "+mode)
+	return nil
+}
+func (m *richMockEnv) BarsMode() string { return "me" }
 
 // ── Evaluator.Run ─────────────────────────────────────────────────────────────
 
@@ -1157,6 +1165,10 @@ func (m *richMockEnv) CaptureLine(name string, keep bool) error  { return nil }
 func (m *richMockEnv) ScriptFileExists(path string) (string, bool) { return path, true }
 func (m *richMockEnv) Defined(kind, key string) (string, bool)   { return "", false }
 
+func (m *richMockEnv) AddGMCPHandler(pkg, action string) { m.gmcpCalls = append(m.gmcpCalls, "add:"+pkg+":"+action) }
+func (m *richMockEnv) RemoveGMCPHandler(pkg string)      { m.gmcpCalls = append(m.gmcpCalls, "remove:"+pkg) }
+func (m *richMockEnv) ListGMCPHandlers() string          { return "" }
+
 // ── gmcp ──────────────────────────────────────────────────────────────────────
 
 func TestGmcp_Subcommands(t *testing.T) {
@@ -1177,6 +1189,22 @@ func TestGmcp_BadUsage(t *testing.T) {
 		}
 		if len(env.gmcpCalls) != 0 {
 			t.Errorf("%q: unexpectedly changed GMCP: %v", src, env.gmcpCalls)
+		}
+	}
+}
+
+func TestGmcp_HandlerDefinitionAndRemoval(t *testing.T) {
+	env := newRichEnv()
+	if err := NewEvaluator().RunBlock("gmcp Room.Info { echo $gmcp.name }\nungmcp Room.Info", env); err != nil {
+		t.Fatal(err)
+	}
+	want := "add:Room.Info:echo $gmcp.name|remove:Room.Info"
+	if got := strings.Join(env.gmcpCalls, "|"); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	for _, src := range []string{"gmcp { echo x }", "gmcp A B { echo x }", "gmcp A { x } { y }", "ungmcp"} {
+		if err := NewEvaluator().RunBlock(src, newRichEnv()); err == nil {
+			t.Errorf("%q: expected a usage error", src)
 		}
 	}
 }

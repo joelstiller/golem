@@ -55,6 +55,8 @@ type Session struct {
 	repeatEnter bool
 	trace       bool
 	gmcpShow    atomic.Bool // print incoming GMCP messages; off unless `gmcp show`
+	gmcpScript  gmcpState   // received GMCP data and script handlers (gmcp.go)
+	bars        barsState   // health bars drawn from GMCP vitals (bars.go)
 
 	reflowBuf string // raw fragment buffered when server hard-wraps mid-word at col 80
 
@@ -81,6 +83,8 @@ const (
 	WinLinePrefix  = "\x00WIN:"      // WIN:<name>\x00<text>
 	WinOpenPrefix  = "\x00WINOPEN:"  // WINOPEN:<name>
 	WinClosePrefix = "\x00WINCLOSE:" // WINCLOSE:<name>
+	// MapUpdate tells the UI the map or the player's place on it changed.
+	MapUpdate = "\x00MAP_UPDATE"
 )
 
 var windowNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]{1,32}$`)
@@ -107,14 +111,7 @@ func New(conn *telnet.Conn, output OutputFunc, m *mapper.Mapper) *Session {
 	}
 	s.output = s.emit
 	s.gmcpDisp = gmcp.New(func(pkg string, payload json.RawMessage) {
-		if !s.gmcpShow.Load() {
-			return
-		}
-		if len(payload) > 0 {
-			s.output(fmt.Sprintf("[GMCP] %s %s", pkg, payload))
-		} else {
-			s.output(fmt.Sprintf("[GMCP] %s", pkg))
-		}
+		s.handleGMCP(pkg, payload)
 	})
 	return s
 }
@@ -290,9 +287,6 @@ func (s *Session) process(line string, prompt bool) {
 
 func (s *Session) runLine(line string) {
 	stripped := stripANSI(line)
-	if s.mapper != nil {
-		s.mapper.Line(line)
-	}
 	if !s.echoOff {
 		lower := strings.ToLower(strings.TrimSpace(stripped))
 		if strings.HasSuffix(lower, "password:") || strings.HasSuffix(lower, "password: ") {
@@ -369,9 +363,6 @@ func (s *Session) Send(text string) error {
 		for _, d := range dirs {
 			if s.trace {
 				s.output("[→] " + d)
-			}
-			if s.mapper != nil {
-				s.mapper.CommandSent(d)
 			}
 			if err := s.conn.Send(d); err != nil {
 				return err
@@ -451,7 +442,11 @@ func (s *Session) CaptureLine(name string, keep bool) error {
 }
 func (s *Session) SetVariable(name, value string)  { s.variables.Set(name, value) }
 func (s *Session) GetVariable(name string) (string, bool) { return s.variables.Get(name) }
-func (s *Session) ExpandVars(str string) string    { return s.variables.Expand(str) }
+// ExpandVars expands $name variables, then $gmcp.… references. GMCP goes
+// second so that text from the server is never itself searched for variables.
+func (s *Session) ExpandVars(str string) string {
+	return s.expandGMCP(s.variables.Expand(str))
+}
 func (s *Session) ExpandAlias(input string) (string, bool) { return s.aliases.Expand(input) }
 func (s *Session) AddAlias(pattern, body string)   { s.aliases.Set(pattern, body) }
 func (s *Session) RemoveAlias(pattern string)      { s.aliases.Delete(pattern) }
@@ -528,6 +523,7 @@ func (s *Session) SetGMCP(on bool) error {
 		s.output("[GMCP] already asked — the server has not answered")
 	case sent:
 		s.output("[GMCP] off for this session")
+		s.clearBarsData()
 	default:
 		s.output("[GMCP] already off")
 	}
@@ -568,6 +564,8 @@ func (s *Session) Reset() {
 	s.gag       = false
 	s.trace     = false
 	s.gmcpShow.Store(false)
+	s.clearGMCPHandlers()
+	s.resetBars()
 	s.reflowBuf = ""
 	s.hidePrompt = false
 	s.outMu.Lock()
@@ -697,6 +695,10 @@ func (s *Session) Defined(kind, key string) (string, bool) {
 	case "timer":
 		if s.timers.Has(key) {
 			return fmt.Sprintf("timer %s (running)", key), true
+		}
+	case "gmcp handler":
+		if h, ok := s.gmcpHandlerFor(key); ok {
+			return fmt.Sprintf("gmcp %s { %s }", h.pkg, h.action), true
 		}
 	}
 	return "", false

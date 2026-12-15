@@ -56,10 +56,12 @@
       <span class="menu-brand">GOLEM</span>
       <div class="menu-items">
         <button id="menu-settings" class="menu-btn">Settings</button>
-        <button id="menu-map"      class="menu-btn" disabled title="Coming soon — waiting for GMCP support">Map</button>
+        <button id="menu-map"      class="menu-btn" title="Map of the rooms you have visited (needs GMCP)">Map</button>
         <button id="menu-disconnect" class="menu-btn menu-btn-danger">Disconnect</button>
       </div>
     </div>
+
+    <div id="bars" style="display:none"></div>
 
     <div id="terminal-body">
       <div id="output"></div>
@@ -164,6 +166,16 @@
           <label class="setting-label">GMCP</label>
           <input id="s-gmcp" type="checkbox">
           <span class="setting-hint">accept game data (GMCP) from the server on quick connects — applies from the next connect</span>
+        </div>
+
+        <div class="setting-group">
+          <label class="setting-label">Health bars</label>
+          <select id="s-bars">
+            <option value="off">Off</option>
+            <option value="me">Me</option>
+            <option value="group">Me and my group</option>
+          </select>
+          <span class="setting-hint">bars across the top of the terminal — needs GMCP</span>
         </div>
 
         <div class="setting-group">

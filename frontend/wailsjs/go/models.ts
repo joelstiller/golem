@@ -65,6 +65,7 @@ export namespace config {
 	    bell_sound: string;
 	    auto_enter_game: boolean;
 	    disable_gmcp: boolean;
+	    health_bars: string;
 	
 	    static createFrom(source: any = {}) {
 	        return new Settings(source);
@@ -84,6 +85,7 @@ export namespace config {
 	        this.bell_sound = source["bell_sound"];
 	        this.auto_enter_game = source["auto_enter_game"];
 	        this.disable_gmcp = source["disable_gmcp"];
+	        this.health_bars = source["health_bars"];
 	    }
 	}
 

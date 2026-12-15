@@ -29,6 +29,7 @@ const sFont          = document.getElementById('s-font')
 const sFontSize      = document.getElementById('s-fontsize')
 const sAutoEnter     = document.getElementById('s-autoenter')
 const sGmcp          = document.getElementById('s-gmcp')
+const sBars          = document.getElementById('s-bars')
 const sLog           = document.getElementById('s-log')
 const sLogDir        = document.getElementById('s-logdir')
 const sLogDirGroup   = document.getElementById('s-logdir-group')
@@ -89,13 +90,13 @@ function showTerminal() {
   output.innerHTML = ''
   autoScroll = true
   clearPanes()
+  renderBars([])
   requestAnimationFrame(() => inputField.focus())
 }
 
 function showLauncher(msg) {
   terminal.style.display = 'none'
   launcher.style.display = 'flex'
-  mapPanel.classList.remove('open')
   menuMap.textContent = 'Map'
   hostField.focus()
   if (msg) setError(msg)
@@ -119,6 +120,44 @@ function appendLine(html) {
   div.innerHTML = html
   output.appendChild(div)
   enforceScrollback()
+  if (autoScroll) output.scrollTop = output.scrollHeight
+}
+
+// ── Health bars ───────────────────────────────────────────────────
+// A strip across the top of the terminal: the player, then (if wanted) their
+// group. The backend builds the list from GMCP and sends it whole each time.
+const barsEl = document.getElementById('bars')
+
+function renderBars(list) {
+  barsEl.replaceChildren()
+  if (!Array.isArray(list) || list.length === 0) {
+    barsEl.style.display = 'none'
+    return
+  }
+  for (const b of list) {
+    const pct = b.maxhp > 0 ? Math.max(0, Math.min(100, Math.round(b.hp * 100 / b.maxhp))) : 0
+    const el = document.createElement('div')
+    el.className = 'hbar ' + (pct > 50 ? 'hbar-ok' : pct > 25 ? 'hbar-warn' : 'hbar-low')
+    if (b.self)  el.classList.add('hbar-self')
+    if (!b.here) el.classList.add('hbar-away')
+    el.title = `${b.name}: ${b.hp} / ${b.maxhp} hp` + (b.here ? '' : ' (not in your room)')
+
+    const fill = document.createElement('div')
+    fill.className = 'hbar-fill'
+    fill.style.width = pct + '%'
+
+    const name = document.createElement('span')
+    name.className = 'hbar-name'
+    name.textContent = (b.leader ? '\u2605 ' : '') + b.name
+
+    const val = document.createElement('span')
+    val.className = 'hbar-pct'
+    val.textContent = pct + '%'
+
+    el.append(fill, name, val)
+    barsEl.appendChild(el)
+  }
+  barsEl.style.display = 'flex'
   if (autoScroll) output.scrollTop = output.scrollHeight
 }
 
@@ -234,6 +273,10 @@ EventsOn('window_open',  name => openPane(name))
 EventsOn('window_close', name => closePane(name))
 EventsOn('window_line',  (name, html) => appendPaneLine(name, html))
 EventsOn('line', html => appendLine(html))
+EventsOn('map_update', () => { if (mapOverlay.style.display !== 'none') refreshMap() })
+EventsOn('bars', json => {
+  try { renderBars(JSON.parse(json)) } catch { renderBars([]) }
+})
 EventsOn('info', text => appendLine('<span style="color:#55aaff">' + escapeHTML(text) + '</span>'))
 EventsOn('disconnect', reason => {
   closeMap()
@@ -502,6 +545,7 @@ async function openSettings() {
   sFontSize.value   = currentSettings.font_size
   sAutoEnter.checked = currentSettings.auto_enter_game ?? true
   sGmcp.checked      = !currentSettings.disable_gmcp
+  sBars.value        = currentSettings.health_bars || 'off'
   sLog.checked       = currentSettings.log_sessions
   sLogDir.value      = currentSettings.log_dir
   sLogRetain.value   = currentSettings.log_retain_days ?? 30
@@ -547,6 +591,7 @@ settingsSave.addEventListener('click', async () => {
     startup_script:   sStartup.value.trim(),
     auto_enter_game:  sAutoEnter.checked,
     disable_gmcp:     !sGmcp.checked,
+    health_bars:      sBars.value,
     bell_sound:       sBell.value,
     font_family:      sFont.value,
     font_size:        parseInt(sFontSize.value) || 14,
@@ -715,6 +760,12 @@ const mapCtx           = mapCanvas.getContext('2d')
 const CELL_W = 130, CELL_H = 65
 const ROOM_W = 108, ROOM_H = 28
 
+// Direction of the stub drawn for an exit whose destination is not shown.
+const STUB_VEC = {
+  north: [0, -1], south: [0, 1], east: [1, 0], west: [-1, 0],
+  up: [0.6, -1], down: [-0.6, 1],
+}
+
 // Zone canvas grid constants
 const ZONE_CELL_W = 220, ZONE_CELL_H = 110
 const ZONE_W = 170, ZONE_H = 58
@@ -755,7 +806,7 @@ function buildAndLayoutZones() {
   const zids = Object.keys(adj).map(Number)
   if (!zids.length) { zoneLayout = {}; zoneConns = {}; zoneRoomCounts = {}; return }
 
-  const startZone = currentZoneID() || zids[0]
+  const startZone = currentZoneID() ?? zids[0]
   zoneLayout     = layoutZones(adj, dirVotes, startZone)
   zoneConns      = Object.fromEntries(Object.entries(adj).map(([z, s]) => [z, [...s]]))
   zoneRoomCounts = counts
@@ -892,6 +943,17 @@ function drawRooms() {
       mapCtx.lineWidth = 1.5; mapCtx.setLineDash(closed || isUpDn ? [4, 4] : [])
       mapCtx.stroke(); mapCtx.setLineDash([])
     }
+    // Exits that lead somewhere not on this view (unexplored, or another
+    // zone) get a short stub so you can see there is more that way.
+    for (const [dir, destID] of Object.entries(room.exits)) {
+      if (destID && layout[destID]) continue
+      const vec = STUB_VEC[dir]; if (!vec) continue
+      mapCtx.beginPath(); mapCtx.moveTo(c1.x, c1.y)
+      mapCtx.lineTo(c1.x + vec[0] * CELL_W * 0.5 * mapZoom, c1.y + vec[1] * CELL_H * 0.5 * mapZoom)
+      mapCtx.strokeStyle = rooms[destID] ? '#6a5a1a' : '#444'
+      mapCtx.lineWidth = 1.5; mapCtx.setLineDash([2, 3])
+      mapCtx.stroke(); mapCtx.setLineDash([])
+    }
   }
 
   for (const [idStr, pos] of Object.entries(layout)) {
@@ -984,7 +1046,7 @@ function showZonesView() {
   mapZoom = 1
   buildAndLayoutZones()
   const czid = currentZoneID()
-  if (czid) centerOnZone(czid)
+  if (czid != null) centerOnZone(czid)
   else if (Object.keys(zoneLayout).length) centerOnZone(parseInt(Object.keys(zoneLayout)[0]))
   draw()
 }
@@ -1181,7 +1243,7 @@ mapCanvas.addEventListener('mousemove', e => {
     mapCanvas.style.cursor = id !== null ? 'pointer' : 'crosshair'
     if (id === null) { mapTooltip.textContent = ''; return }
     const room = mapData.rooms[id]
-    mapTooltip.textContent = room ? `${room.name} [${zoneName(room.zone_id)}]` : ''
+    mapTooltip.textContent = room ? `${room.name || '#' + id} [${zoneName(room.zone_id)}]${room.terrain ? ' — ' + room.terrain : ''}` : ''
   }
 })
 mapCanvas.addEventListener('mouseleave', () => { mapTooltip.textContent = '' })
@@ -1191,7 +1253,14 @@ mapCanvas.addEventListener('mouseleave', () => { mapTooltip.textContent = '' })
 async function refreshMap() {
   const data = await GetMap()
   const prevCur = mapData.current
+  const prevZone = currentZoneID()
   mapData = data
+  // Walking into another zone while watching your own: follow the player.
+  const zoneNow = currentZoneID()
+  if (mapView === 'rooms' && zoneNow != null && zoneNow !== activeZoneID && prevZone === activeZoneID) {
+    showRoomsView(zoneNow)
+    return
+  }
   if (mapView === 'zones') {
     const newCount = new Set(Object.values(data.rooms).map(r => r.zone_id)).size
     if (newCount !== Object.keys(zoneLayout).length) buildAndLayoutZones()
@@ -1220,8 +1289,10 @@ function openMap() {
     buildAndLayoutZones()
     resizeCanvas()
     const czid = currentZoneID()
-    if (czid) centerOnZone(czid)
-    else if (Object.keys(zoneLayout).length) centerOnZone(parseInt(Object.keys(zoneLayout)[0]))
+    // Open on the zone the player is standing in; the zone overview is one
+    // click away on the back button.
+    if (czid != null) { showRoomsView(czid); return }
+    if (Object.keys(zoneLayout).length) centerOnZone(parseInt(Object.keys(zoneLayout)[0]))
     draw()
   })
   mapPollId = setInterval(refreshMap, 2000)

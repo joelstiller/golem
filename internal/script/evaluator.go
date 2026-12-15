@@ -56,6 +56,13 @@ type Env interface {
 	SetGMCP(on bool) error
 	// SetGMCPShow chooses whether incoming GMCP messages are printed.
 	SetGMCPShow(on bool)
+	// AddGMCPHandler runs action whenever a GMCP message for pkg arrives.
+	AddGMCPHandler(pkg, action string)
+	RemoveGMCPHandler(pkg string)
+	ListGMCPHandlers() string
+	// SetBars sets the health-bar mode (off, me, group); BarsMode reads it.
+	SetBars(mode string) error
+	BarsMode() string
 
 	WindowOpen(name string) error
 	WindowClose(name string) error
@@ -187,7 +194,7 @@ func (e *Evaluator) runWrite(rest string, env Env) error {
 }
 
 // definitionKey reports what a statement would define: its kind ("alias",
-// "trigger", "highlight", "bind", "timer") and the key that identifies it —
+// "trigger", "highlight", "bind", "timer", "gmcp handler") and the key that identifies it —
 // the same key the matching cmd* function stores it under. kind is "" for
 // anything else, including variables, which @write lets through unchecked.
 func definitionKey(toks []Token, env Env) (kind, key string) {
@@ -217,6 +224,10 @@ func definitionKey(toks []Token, env Env) (kind, key string) {
 	case "timer":
 		if len(ws) > 0 && len(bs) > 0 {
 			return "timer", ws[0]
+		}
+	case "gmcp":
+		if len(ws) == 1 && len(bs) == 1 {
+			return "gmcp handler", ws[0]
 		}
 	}
 	return "", ""
@@ -318,6 +329,10 @@ func (e *Evaluator) execStmt(toks []Token, env Env) error {
 		return cmdTrace(rest, env)
 	case "gmcp":
 		return cmdGmcp(rest, env)
+	case "ungmcp":
+		return cmdUngmcp(rest, env)
+	case "bars":
+		return cmdBars(rest, env)
 	case "window":
 		return cmdWindow(rest, env)
 	case "unwindow":

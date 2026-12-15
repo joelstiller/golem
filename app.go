@@ -84,6 +84,12 @@ func (a *App) SaveSettings(s config.Settings) string {
 	if err := config.SaveSettings(s); err != nil {
 		return err.Error()
 	}
+	a.mu.Lock()
+	sess := a.sess
+	a.mu.Unlock()
+	if sess != nil {
+		sess.SetBarsDefault(s.HealthBars)
+	}
 	return ""
 }
 
@@ -136,9 +142,8 @@ func (a *App) connectCore(opts connectOpts) string {
 	}
 	a.logFile = logFile
 
-	// Mapper disabled — waiting for GMCP support on Dark Castle.
-	// Re-enable by uncommenting and wiring up mapper.New() once GMCP Room data is available.
-	a.mapper = nil
+	// One map per server, built from GMCP Room.Info as the player walks.
+	a.mapper = mapper.New(mapPath(opts.host, opts.port))
 
 	// Channels signalled by session sentinels to drive the reactive login goroutine.
 	echoOffCh    := make(chan struct{}, 1) // server turned off echo (password prompt)
@@ -182,6 +187,10 @@ func (a *App) connectCore(opts connectOpts) string {
 			runtime.EventsEmit(a.ctx, "bell", line[6:])
 		case strings.HasPrefix(line, "\x00REPEAT_ENTER:"):
 			runtime.EventsEmit(a.ctx, "repeat_enter", line[14:])
+		case line == session.MapUpdate:
+			runtime.EventsEmit(a.ctx, "map_update")
+		case strings.HasPrefix(line, session.BarsPrefix):
+			runtime.EventsEmit(a.ctx, "bars", line[len(session.BarsPrefix):])
 		case strings.HasPrefix(line, session.WinOpenPrefix):
 			runtime.EventsEmit(a.ctx, "window_open", line[len(session.WinOpenPrefix):])
 		case strings.HasPrefix(line, session.WinClosePrefix):
@@ -229,6 +238,7 @@ func (a *App) connectCore(opts connectOpts) string {
 			}
 		}
 	}, a.mapper)
+	a.sess.SetBarsDefault(config.LoadSettings().HealthBars)
 
 	a.startupScript = opts.startupScript
 	sess := a.sess
@@ -480,6 +490,17 @@ func (a *App) TriggerKey(key string) {
 	if sess != nil {
 		sess.TriggerBind(key)
 	}
+}
+
+var mapNameRE = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// mapPath is where the map for a server is kept, next to the executable.
+func mapPath(host string, port int) string {
+	name := mapNameRE.ReplaceAllString(strings.ToLower(host), "_")
+	if name == "" {
+		name = "server"
+	}
+	return config.ExeRelPath(filepath.Join("maps", fmt.Sprintf("%s-%d.json", name, port)))
 }
 
 // GetMap returns all known rooms, zone names, and the current room ID.

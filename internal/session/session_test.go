@@ -22,7 +22,7 @@ func newTestSession() (*Session, *[]string) {
 }
 
 // newFullSession creates a Session with a real (empty) mapper for tests that
-// exercise processLine / handleLine (which call mapper.Line).
+// exercise processLine / handleLine with a mapper attached.
 func newFullSession() (*Session, *[]string) {
 	var out []string
 	tmp := os.TempDir()

@@ -31,6 +31,9 @@ func (m *mockEnv) AddRawTrigger(pattern, action string, priority int) error { re
 func (m *mockEnv) RemoveTrigger(pattern string)                             {}
 func (m *mockEnv) CreateList(name string)                                {}
 func (m *mockEnv) ListAdd(name, value string)                            {}
+func (m *mockEnv) ListAddPriority(name, value string, priority int)      {}
+func (m *mockEnv) ListPop(name string) (string, bool)                    { return "", false }
+func (m *mockEnv) ListPriorities(name string) []int                      { return nil }
 func (m *mockEnv) ListRemove(name, value string)                         {}
 func (m *mockEnv) ListClear(name string)                                 {}
 func (m *mockEnv) ListSize(name string) int                              { return 0 }

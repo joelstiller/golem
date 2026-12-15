@@ -167,7 +167,8 @@ func cmdMath(toks []Token, env Env) error {
 // ── list ──────────────────────────────────────────────────────────────────
 
 // list name create
-// list name add { value }   or   list name add value
+// list name add { value } [priority]   or   list name add value
+// list name pop [varname]
 // list name remove { value }   or   list name remove value
 // list name clear
 // list name size [varname]
@@ -175,12 +176,11 @@ func cmdList(toks []Token, e *Evaluator, env Env) error {
 	ws := wordsBeforeBlock(toks)
 	bs := allBlocks(toks)
 	if len(ws) == 0 {
-		return fmt.Errorf("list: usage: list name create|add|remove|clear|size")
+		return fmt.Errorf("list: usage: list name create|add|pop|remove|clear|size")
 	}
 	name := env.ExpandVars(ws[0])
 	if len(ws) == 1 {
-		items := env.ListItems(name)
-		env.Echo(fmt.Sprintf("[list] %s: %v", name, items))
+		env.Echo(fmt.Sprintf("[list] %s: %s", name, formatList(env.ListItems(name), env.ListPriorities(name))))
 		return nil
 	}
 	op := strings.ToLower(ws[1])
@@ -196,7 +196,28 @@ func cmdList(toks []Token, e *Evaluator, env Env) error {
 		} else {
 			return fmt.Errorf("list add: missing value")
 		}
-		env.ListAdd(name, val)
+		// A priority is only read after a { value } block, so an unbraced
+		// value such as "list path add north 2" keeps its trailing number.
+		priority := listMinPriority
+		if after := wordsAfterBlocks(toks); len(bs) > 0 && len(after) > 0 {
+			p, err := strconv.Atoi(env.ExpandVars(after[0]))
+			if err != nil || p < listMinPriority || p > listMaxPriority {
+				return fmt.Errorf("list add: priority must be a number from %d to %d, got %q",
+					listMinPriority, listMaxPriority, after[0])
+			}
+			priority = p
+		}
+		env.ListAddPriority(name, val, priority)
+	case "pop":
+		val, ok := env.ListPop(name)
+		if len(ws) > 2 {
+			// An empty list stores an empty value, so a script can test for it.
+			env.SetVariable(ws[2], val)
+		} else if ok {
+			env.Echo(fmt.Sprintf("[list] %s pop: %s", name, val))
+		} else {
+			env.Echo(fmt.Sprintf("[list] %s is empty", name))
+		}
 	case "remove":
 		var val string
 		if len(bs) > 0 {
@@ -220,6 +241,32 @@ func cmdList(toks []Token, e *Evaluator, env Env) error {
 		return fmt.Errorf("list: unknown operation %q", op)
 	}
 	return nil
+}
+
+// List priorities: 1 is the default and the lowest, 99 the highest.
+const (
+	listMinPriority = 1
+	listMaxPriority = 99
+)
+
+// formatList renders a list for display. Priorities are shown only when some
+// item has one above the default, so plain lists look as they always have.
+func formatList(items []string, prios []int) string {
+	show := false
+	for _, p := range prios {
+		if p > listMinPriority {
+			show = true
+			break
+		}
+	}
+	if !show || len(prios) != len(items) {
+		return fmt.Sprintf("%v", items)
+	}
+	parts := make([]string, len(items))
+	for i, it := range items {
+		parts[i] = fmt.Sprintf("%s (%d)", it, prios[i])
+	}
+	return "[" + strings.Join(parts, ", ") + "]"
 }
 
 // ── foreach ───────────────────────────────────────────────────────────────

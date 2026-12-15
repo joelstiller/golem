@@ -175,3 +175,62 @@ func TestList_Items_UnknownList(t *testing.T) {
 		t.Errorf("unknown list should return empty slice, got %v", items)
 	}
 }
+
+func TestListPriority_HigherFirst(t *testing.T) {
+	s := New()
+	s.ListAdd("q", "low")              // default priority 1
+	s.ListAddPriority("q", "mid", 50)
+	s.ListAddPriority("q", "top", 99)
+	s.ListAddPriority("q", "mid2", 50) // ties keep the order added
+	s.ListAdd("q", "low2")
+	got := s.ListItems("q")
+	want := []string{"top", "mid", "mid2", "low", "low2"}
+	if len(got) != len(want) {
+		t.Fatalf("got %v, want %v", got, want)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("got %v, want %v", got, want)
+		}
+	}
+	prios := s.ListPriorities("q")
+	wantP := []int{99, 50, 50, 1, 1}
+	for i := range wantP {
+		if prios[i] != wantP[i] {
+			t.Fatalf("priorities %v, want %v", prios, wantP)
+		}
+	}
+}
+
+func TestListPriority_Clamped(t *testing.T) {
+	s := New()
+	s.ListAddPriority("q", "a", 0)
+	s.ListAddPriority("q", "b", 500)
+	p := s.ListPriorities("q")
+	if p[0] != MaxPriority || p[1] != MinPriority {
+		t.Errorf("expected clamped [99 1], got %v", p)
+	}
+}
+
+func TestListPop(t *testing.T) {
+	s := New()
+	s.ListAdd("q", "low")
+	s.ListAddPriority("q", "high", 9)
+	if v, ok := s.ListPop("q"); !ok || v != "high" {
+		t.Errorf("first pop = %q, %v", v, ok)
+	}
+	if v, ok := s.ListPop("q"); !ok || v != "low" {
+		t.Errorf("second pop = %q, %v", v, ok)
+	}
+	if v, ok := s.ListPop("q"); ok || v != "" {
+		t.Errorf("pop on empty = %q, %v", v, ok)
+	}
+	if _, ok := s.ListPop("nope"); ok {
+		t.Error("pop on a missing list should report not ok")
+	}
+	// The list is still usable after being emptied.
+	s.ListAdd("q", "again")
+	if items := s.ListItems("q"); len(items) != 1 || items[0] != "again" {
+		t.Errorf("after refill: %v", items)
+	}
+}

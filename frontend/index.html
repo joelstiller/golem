@@ -56,6 +56,10 @@
       <span class="menu-brand">GOLEM</span>
       <div class="menu-items">
         <button id="menu-settings" class="menu-btn">Settings</button>
+        <div class="go-wrap">
+          <button id="menu-go" class="menu-btn" title="Walk to one of your favorite rooms">Go &#9662;</button>
+          <div id="menu-go-list" class="go-menu"></div>
+        </div>
         <button id="menu-map"      class="menu-btn" title="Map of the rooms you have visited (needs GMCP)">Map</button>
         <button id="menu-disconnect" class="menu-btn menu-btn-danger">Disconnect</button>
       </div>
@@ -87,8 +91,12 @@
         </div>
       </div>
       <div class="map-search-wrap">
-        <input id="map-search" type="text" placeholder="Search rooms…" autocomplete="off" spellcheck="false">
+        <input id="map-search" type="text" placeholder="Search rooms… (Enter walks to the first match)" autocomplete="off" spellcheck="false">
         <div id="map-search-results"></div>
+      </div>
+      <div class="go-wrap">
+        <button id="map-fav-btn" class="map-back-btn" title="Walk to one of your favorite rooms">&#9733; Favorites</button>
+        <div id="map-fav-list" class="go-menu"></div>
       </div>
       <button id="map-overlay-close" class="icon-btn">&#10005;</button>
     </div>

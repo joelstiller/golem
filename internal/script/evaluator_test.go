@@ -14,6 +14,7 @@ type richMockEnv struct {
 	belled      []string
 	vars        map[string]string
 	lists       map[string][]string
+	listPrio    map[string][]int
 	aliases     map[string]string
 	triggers    map[string]string
 	highlights  map[string]string
@@ -73,11 +74,53 @@ func (m *richMockEnv) AddRawTrigger(pattern, action string, priority int) error 
 }
 func (m *richMockEnv) RemoveTrigger(pattern string) { delete(m.triggers, pattern) }
 func (m *richMockEnv) CreateList(name string)        { m.lists[name] = []string{} }
-func (m *richMockEnv) ListAdd(name, value string)    { m.lists[name] = append(m.lists[name], value) }
+func (m *richMockEnv) ListAdd(name, value string)    { m.ListAddPriority(name, value, 1) }
+func (m *richMockEnv) ListAddPriority(name, value string, priority int) {
+	if m.listPrio == nil {
+		m.listPrio = map[string][]int{}
+	}
+	// Lists seeded directly by a test have no priorities yet: treat as 1.
+	for len(m.listPrio[name]) < len(m.lists[name]) {
+		m.listPrio[name] = append(m.listPrio[name], 1)
+	}
+	at := len(m.lists[name])
+	for i, p := range m.listPrio[name] {
+		if p < priority {
+			at = i
+			break
+		}
+	}
+	m.lists[name] = append(m.lists[name][:at], append([]string{value}, m.lists[name][at:]...)...)
+	m.listPrio[name] = append(m.listPrio[name][:at], append([]int{priority}, m.listPrio[name][at:]...)...)
+}
+func (m *richMockEnv) ListPop(name string) (string, bool) {
+	if len(m.lists[name]) == 0 {
+		return "", false
+	}
+	v := m.lists[name][0]
+	m.lists[name] = m.lists[name][1:]
+	if len(m.listPrio[name]) > 0 {
+		m.listPrio[name] = m.listPrio[name][1:]
+	}
+	return v, true
+}
+func (m *richMockEnv) ListPriorities(name string) []int {
+	out := make([]int, len(m.lists[name]))
+	for i := range out {
+		out[i] = 1
+		if i < len(m.listPrio[name]) {
+			out[i] = m.listPrio[name][i]
+		}
+	}
+	return out
+}
 func (m *richMockEnv) ListRemove(name, value string) {
 	for i, v := range m.lists[name] {
 		if v == value {
 			m.lists[name] = append(m.lists[name][:i], m.lists[name][i+1:]...)
+			if i < len(m.listPrio[name]) {
+				m.listPrio[name] = append(m.listPrio[name][:i], m.listPrio[name][i+1:]...)
+			}
 			return
 		}
 	}
@@ -1206,5 +1249,68 @@ func TestGmcp_HandlerDefinitionAndRemoval(t *testing.T) {
 		if err := NewEvaluator().RunBlock(src, newRichEnv()); err == nil {
 			t.Errorf("%q: expected a usage error", src)
 		}
+	}
+}
+
+func TestList_AddWithPriority(t *testing.T) {
+	env := newRichEnv()
+	e := NewEvaluator()
+	e.RunBlock("list q add { rest }", env)
+	e.RunBlock("list q add { heal } 99", env)
+	e.RunBlock("list q add { shield } 5", env)
+	e.RunBlock("list q add { haste } 5", env)
+	got := fmt.Sprintf("%v", env.lists["q"])
+	if got != "[heal shield haste rest]" {
+		t.Errorf("got %s", got)
+	}
+}
+
+func TestList_AddPriorityOutOfRange(t *testing.T) {
+	for _, bad := range []string{"0", "100", "-3", "high"} {
+		env := newRichEnv()
+		e := NewEvaluator()
+		if err := e.RunBlock("list q add { heal } "+bad, env); err == nil {
+			t.Errorf("priority %q: expected an error", bad)
+		}
+		if len(env.lists["q"]) != 0 {
+			t.Errorf("priority %q: nothing should be added, got %v", bad, env.lists["q"])
+		}
+	}
+}
+
+func TestList_AddUnbracedKeepsTrailingNumber(t *testing.T) {
+	env := newRichEnv()
+	e := NewEvaluator()
+	e.RunBlock("list q add north 2", env)
+	if len(env.lists["q"]) != 1 || env.lists["q"][0] != "north 2" {
+		t.Errorf("got %v", env.lists["q"])
+	}
+}
+
+func TestList_Pop(t *testing.T) {
+	env := newRichEnv()
+	e := NewEvaluator()
+	e.RunBlock("list q add { rest }", env)
+	e.RunBlock("list q add { heal } 9", env)
+	e.RunBlock("list q pop next", env)
+	if env.vars["next"] != "heal" {
+		t.Errorf("first pop: %q", env.vars["next"])
+	}
+	e.RunBlock("list q pop next", env)
+	if env.vars["next"] != "rest" {
+		t.Errorf("second pop: %q", env.vars["next"])
+	}
+	e.RunBlock("list q pop next", env)
+	if v, ok := env.vars["next"]; !ok || v != "" {
+		t.Errorf("pop on empty should store an empty value, got %q (set=%v)", v, ok)
+	}
+}
+
+func TestFormatList(t *testing.T) {
+	if got := formatList([]string{"a", "b"}, []int{1, 1}); got != "[a b]" {
+		t.Errorf("plain list: %s", got)
+	}
+	if got := formatList([]string{"a", "b"}, []int{9, 1}); got != "[a (9), b (1)]" {
+		t.Errorf("priority list: %s", got)
 	}
 }

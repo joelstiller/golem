@@ -10,7 +10,7 @@ A lightweight MUD client built primarily for **[Dark Castle MUD](https://www.dca
 - Session logging with configurable retention
 - Bell sounds for alerts
 - SSL/TLS connections
-- Auto-mapper — builds a map from the server's GMCP room data as you walk; click a room to walk there
+- Auto-mapper — builds a map from the server's GMCP room data as you walk; click a room to walk there, search for a room and walk to it, and keep up to five favorite rooms on a quick Go menu
 
 ---
 

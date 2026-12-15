@@ -24,6 +24,10 @@ export function SaveSettings(arg1:config.Settings):Promise<string>;
 
 export function SendLine(arg1:string):Promise<void>;
 
+export function SendLines(arg1:Array<string>):Promise<void>;
+
+export function SetFavorite(arg1:number,arg2:boolean):Promise<string>;
+
 export function SetZoneName(arg1:number,arg2:string):Promise<void>;
 
 export function TriggerKey(arg1:string):Promise<void>;

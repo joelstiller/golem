@@ -467,6 +467,11 @@ func (s *Session) RemoveHighlight(pattern string) { s.highlights.Delete(pattern)
 // List operations — delegate to variable store.
 func (s *Session) CreateList(name string)              { s.variables.CreateList(name) }
 func (s *Session) ListAdd(name, value string)          { s.variables.ListAdd(name, value) }
+func (s *Session) ListAddPriority(name, value string, priority int) {
+	s.variables.ListAddPriority(name, value, priority)
+}
+func (s *Session) ListPop(name string) (string, bool) { return s.variables.ListPop(name) }
+func (s *Session) ListPriorities(name string) []int    { return s.variables.ListPriorities(name) }
 func (s *Session) ListRemove(name, value string)       { s.variables.ListRemove(name, value) }
 func (s *Session) ListClear(name string)               { s.variables.ListClear(name) }
 func (s *Session) ListSize(name string) int            { return s.variables.ListSize(name) }

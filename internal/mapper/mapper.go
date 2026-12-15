@@ -3,6 +3,7 @@ package mapper
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -31,7 +32,13 @@ type mapFile struct {
 	// ServerZones are the zone names the server reported; a player's own
 	// name for a zone wins over these.
 	ServerZones map[int]string `json:"server_zone_names,omitempty"`
+	// Favorites are the rooms on the player's quick "go to" menu, in the
+	// order they were added.
+	Favorites []int `json:"favorites,omitempty"`
 }
+
+// MaxFavorites is how many rooms the quick "go to" menu holds.
+const MaxFavorites = 5
 
 // Mapper tracks the world map as the player explores. Rooms come from the
 // server's GMCP Room.Info messages, which carry the room number and where each
@@ -239,6 +246,43 @@ func (m *Mapper) ZoneNames() map[int]string {
 		out[k] = v
 	}
 	return out
+}
+
+// Favorites returns the rooms on the quick "go to" menu, oldest first.
+func (m *Mapper) Favorites() []int {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	out := make([]int, len(m.data.Favorites))
+	copy(out, m.data.Favorites)
+	return out
+}
+
+// SetFavorite adds a room to the quick "go to" menu or takes it off. Adding
+// fails when the room is not on the map or the menu is full.
+func (m *Mapper) SetFavorite(roomID int, on bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	at := -1
+	for i, id := range m.data.Favorites {
+		if id == roomID {
+			at = i
+			break
+		}
+	}
+	switch {
+	case on && at >= 0, !on && at < 0:
+		return nil
+	case !on:
+		m.data.Favorites = append(m.data.Favorites[:at], m.data.Favorites[at+1:]...)
+	case m.data.Rooms[roomID] == nil:
+		return fmt.Errorf("room #%d is not on the map", roomID)
+	case len(m.data.Favorites) >= MaxFavorites:
+		return fmt.Errorf("you can have at most %d favorites; remove one first", MaxFavorites)
+	default:
+		m.data.Favorites = append(m.data.Favorites, roomID)
+	}
+	m.save()
+	return nil
 }
 
 // MobIndex returns the mob index loaded from the companion .mobs.json file.

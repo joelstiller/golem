@@ -1,4 +1,4 @@
-import { Connect, SendLine, Disconnect, GetSettings, SaveSettings, GetMap, SetZoneName, GetCharacters, SaveCharacter, DeleteCharacter, ConnectCharacter, TriggerKey } from '../wailsjs/go/main/App.js'
+import { Connect, SendLine, SendLines, Disconnect, GetSettings, SaveSettings, GetMap, SetZoneName, SetFavorite, GetCharacters, SaveCharacter, DeleteCharacter, ConnectCharacter, TriggerKey } from '../wailsjs/go/main/App.js'
 import { EventsOn } from '../wailsjs/runtime/runtime.js'
 import {
   DIR_ABBREV, OPPOSITE,
@@ -740,8 +740,10 @@ function enforceScrollback() {
 // parseFastwalk and DIR_ABBREV imported from ./map-logic.js
 
 // Send a list of direction abbreviations rapidly (10 ms apart).
+// All the steps go in one call: separate SendLine calls are handled
+// concurrently on the Go side and could reach the server out of order.
 function sendFastwalk(dirs) {
-  dirs.forEach((dir, i) => setTimeout(() => SendLine(dir), i * 10))
+  SendLines(dirs)
 }
 
 // ── Map ────────────────────────────────────────────────────────────
@@ -973,6 +975,13 @@ function drawRooms() {
       mapCtx.fillStyle = isCur ? '#fff' : '#aaa'
       mapCtx.fillText(fitText(mapCtx, room.name || `#${id}`, rw - 8), c.x, c.y)
     }
+    if (isFavorite(id)) {
+      const ss = Math.max(8, Math.round(11 * mapZoom))
+      mapCtx.font = `${ss}px monospace`
+      mapCtx.textAlign = 'center'; mapCtx.textBaseline = 'middle'
+      mapCtx.fillStyle = '#e5c07b'
+      mapCtx.fillText('★', x + rw - ss * 0.2, y + ss * 0.2)
+    }
   }
 }
 
@@ -1032,9 +1041,126 @@ function walkPath(directions, fromID, toID) {
   const abbrevs = directions.map(d => DIR_ABBREV[d.replace(/-\w+$/, '')] || d)
   const fromName = mapData.rooms[fromID]?.name || `#${fromID}`
   const toName   = mapData.rooms[toID]?.name   || `#${toID}`
-  appendLine(`<span style="color:#888">[map] ${fromName} → ${toName}: ${abbrevs.join(' ')}</span>`)
+  appendLine(`<span style="color:#888">[map] ${escapeHTML(fromName)} → ${escapeHTML(toName)}: ${escapeHTML(abbrevs.join(' '))}</span>`)
   sendFastwalk(abbrevs)
 }
+
+// ── Go to a room / favorites ──────────────────────────────────────
+const MAX_FAVORITES = 5   // must match mapper.MaxFavorites
+
+const mapIsOpen  = () => mapOverlay.style.display !== 'none'
+const isFavorite = id => (mapData.favorites || []).includes(id)
+
+// A note from the mapper: in the terminal, and on the map when it is open
+// (the map covers the terminal).
+function mapNote(text) {
+  appendLine(`<span style="color:#888">[map] ${escapeHTML(text)}</span>`)
+  if (mapIsOpen()) mapTooltip.textContent = text
+}
+
+// The player's position goes stale between room changes, so fetch it fresh.
+async function freshMap() {
+  if (mapIsOpen()) await refreshMap()
+  else mapData = await GetMap()
+}
+
+// Walk to a room. Reports whether the walk was started.
+async function goToRoom(id) {
+  await freshMap()
+  const name = mapData.rooms[id]?.name || `#${id}`
+  if (!mapData.rooms[mapData.current]) {
+    mapNote(`Can't walk to ${name}: I don't know where you are yet. Move a room or type look.`)
+    return false
+  }
+  if (id === mapData.current) { mapNote(`You are already at ${name}.`); return false }
+  const path = bfsPath(mapData.current, id)
+  if (!path) {
+    mapNote(`No known route from here to ${name}. Only rooms you have walked between are connected.`)
+    return false
+  }
+  closeMap()
+  walkPath(path, mapData.current, id)
+  return true
+}
+
+async function toggleFavorite(id) {
+  const on = !isFavorite(id)
+  const err = await SetFavorite(id, on)
+  if (err) { mapNote(err.charAt(0).toUpperCase() + err.slice(1) + '.'); return false }
+  const favs = mapData.favorites || []
+  mapData.favorites = on ? [...favs, id] : favs.filter(f => f !== id)
+  if (mapIsOpen()) draw()
+  return true
+}
+
+const goMenus = [
+  { btn: document.getElementById('menu-go'),     list: document.getElementById('menu-go-list') },
+  { btn: document.getElementById('map-fav-btn'), list: document.getElementById('map-fav-list') },
+]
+
+function closeGoMenus() {
+  for (const m of goMenus) m.list.style.display = 'none'
+}
+
+function renderGoMenu(list) {
+  list.innerHTML = ''
+  const favs = mapData.favorites || []
+  const note = text => {
+    const div = document.createElement('div')
+    div.className = 'go-item note'
+    div.textContent = text
+    list.appendChild(div)
+  }
+  if (!favs.length) note('No favorites yet.')
+  for (const id of favs) {
+    const room = mapData.rooms[id]
+    const div = document.createElement('div')
+    div.className = 'go-item'
+    div.title = 'Walk here'
+    div.innerHTML = `<div class="go-item-text">` +
+      `<div class="go-item-name"><span class="star">★</span> ${escapeHTML(room?.name || '#' + id)}</div>` +
+      `<div class="go-item-meta">Room #${id}${room ? ' · ' + escapeHTML(zoneName(room.zone_id)) : ''}</div></div>` +
+      `<button class="go-remove" title="Remove from favorites">✕</button>`
+    div.addEventListener('click', () => { closeGoMenus(); goToRoom(id) })
+    div.querySelector('.go-remove').addEventListener('click', async e => {
+      e.stopPropagation()
+      await toggleFavorite(id)
+      renderGoMenu(list)
+    })
+    list.appendChild(div)
+  }
+  const cur = mapData.current, curRoom = mapData.rooms[cur]
+  if (curRoom && !isFavorite(cur)) {
+    if (favs.length >= MAX_FAVORITES) {
+      note(`Favorites are full (${MAX_FAVORITES}). Remove one to add this room.`)
+    } else {
+      const div = document.createElement('div')
+      div.className = 'go-item'
+      div.innerHTML = `<div class="go-item-text"><div class="go-item-name">☆ Add this room: ${escapeHTML(curRoom.name || '#' + cur)}</div></div>`
+      div.addEventListener('click', async e => {
+        e.stopPropagation()
+        await toggleFavorite(cur)
+        renderGoMenu(list)
+      })
+      list.appendChild(div)
+    }
+  }
+}
+
+for (const m of goMenus) {
+  m.btn.addEventListener('click', async e => {
+    e.stopPropagation()
+    const wasOpen = m.list.style.display === 'block'
+    closeGoMenus()
+    if (wasOpen) return
+    await freshMap()
+    renderGoMenu(m.list)
+    m.list.style.display = 'block'
+  })
+  m.list.addEventListener('click', e => e.stopPropagation())
+}
+document.addEventListener('click', closeGoMenus)
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeGoMenus() })
 
 // ── Views ─────────────────────────────────────────────────────────
 
@@ -1136,15 +1262,39 @@ mapSearch.addEventListener('input', () => {
 
   for (const { id, room } of roomResults) {
     const div = document.createElement('div')
-    div.className = 'search-result'
-    div.innerHTML = `<div class="search-result-name">${escapeHTML(room.name || '#' + id)}</div>` +
-      `<div class="search-result-meta">Room #${id} · ${escapeHTML(zoneName(room.zone_id))}</div>`
+    div.className = 'search-result search-result-room'
+    div.title = 'Show on the map'
+    div.innerHTML = `<div class="search-result-text">` +
+      `<div class="search-result-name">${escapeHTML(room.name || '#' + id)}</div>` +
+      `<div class="search-result-meta">Room #${id} · ${escapeHTML(zoneName(room.zone_id))}</div></div>` +
+      `<button class="search-fav"></button>` +
+      `<button class="search-go" title="Walk here">Go</button>`
     div.addEventListener('mousedown', e => e.preventDefault())
     div.addEventListener('click', e => {
       e.stopPropagation()
       mapSearch.value = ''
       closeSearchResults()
       showRoomsView(room.zone_id, id)
+    })
+    const favBtn = div.querySelector('.search-fav')
+    const paintFav = () => {
+      const on = isFavorite(id)
+      favBtn.textContent = on ? '★' : '☆'
+      favBtn.classList.toggle('on', on)
+      favBtn.title = on ? 'Remove from favorites' : 'Add to favorites'
+    }
+    paintFav()
+    favBtn.addEventListener('click', async e => {
+      e.stopPropagation()
+      await toggleFavorite(id)
+      paintFav()
+    })
+    div.querySelector('.search-go').addEventListener('click', async e => {
+      e.stopPropagation()
+      mapSearch.value = ''
+      closeSearchResults()
+      // No route: show where it is instead.
+      if (!(await goToRoom(id)) && id !== mapData.current) showRoomsView(room.zone_id, id)
     })
     mapSearchResults.appendChild(div)
   }
@@ -1175,6 +1325,10 @@ mapSearch.addEventListener('input', () => {
 
 mapSearch.addEventListener('keydown', e => {
   if (e.key === 'Escape') { mapSearch.value = ''; closeSearchResults() }
+  if (e.key === 'Enter') {
+    e.preventDefault()
+    mapSearchResults.querySelector('.search-go')?.click()
+  }
 })
 document.addEventListener('click', e => {
   if (!mapSearch.contains(e.target) && !mapSearchResults.contains(e.target))
@@ -1243,8 +1397,20 @@ mapCanvas.addEventListener('mousemove', e => {
     mapCanvas.style.cursor = id !== null ? 'pointer' : 'crosshair'
     if (id === null) { mapTooltip.textContent = ''; return }
     const room = mapData.rooms[id]
-    mapTooltip.textContent = room ? `${room.name || '#' + id} [${zoneName(room.zone_id)}]${room.terrain ? ' — ' + room.terrain : ''}` : ''
+    mapTooltip.textContent = room
+      ? `${isFavorite(id) ? '★ ' : ''}${room.name || '#' + id} [${zoneName(room.zone_id)}]${room.terrain ? ' — ' + room.terrain : ''}` +
+        ` — click to walk, right-click to ${isFavorite(id) ? 'unfavorite' : 'favorite'}`
+      : ''
   }
+})
+
+// Right-click a room to add it to, or take it off, the favorites.
+mapCanvas.addEventListener('contextmenu', e => {
+  e.preventDefault()
+  if (mapView !== 'rooms') return
+  const rect = mapCanvas.getBoundingClientRect()
+  const id = pickRoom(e.clientX - rect.left, e.clientY - rect.top)
+  if (id !== null) toggleFavorite(id)
 })
 mapCanvas.addEventListener('mouseleave', () => { mapTooltip.textContent = '' })
 
@@ -1300,6 +1466,7 @@ function openMap() {
 
 function closeMap() {
   mapOverlay.style.display = 'none'
+  closeGoMenus()
   menuMap.textContent = 'Map'
   mapView = 'zones'
   mapObserver.disconnect()

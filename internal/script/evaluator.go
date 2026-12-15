@@ -22,6 +22,9 @@ type Env interface {
 	RemoveTrigger(pattern string)
 	CreateList(name string)
 	ListAdd(name, value string)
+	ListAddPriority(name, value string, priority int)
+	ListPop(name string) (string, bool)
+	ListPriorities(name string) []int
 	ListRemove(name, value string)
 	ListClear(name string)
 	ListSize(name string) int

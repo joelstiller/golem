@@ -46,6 +46,14 @@ export function SendLine(arg1) {
   return window['go']['main']['App']['SendLine'](arg1);
 }
 
+export function SendLines(arg1) {
+  return window['go']['main']['App']['SendLines'](arg1);
+}
+
+export function SetFavorite(arg1, arg2) {
+  return window['go']['main']['App']['SetFavorite'](arg1, arg2);
+}
+
 export function SetZoneName(arg1, arg2) {
   return window['go']['main']['App']['SetZoneName'](arg1, arg2);
 }

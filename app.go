@@ -483,6 +483,15 @@ func (a *App) SendLine(text string) {
 	}
 }
 
+// SendLines sends several lines in the order given. The frontend calls are
+// each handled on their own goroutine, so a walk sent as separate SendLine
+// calls can reach the server out of order; one call keeps the steps in order.
+func (a *App) SendLines(lines []string) {
+	for _, line := range lines {
+		a.SendLine(line)
+	}
+}
+
 func (a *App) TriggerKey(key string) {
 	a.mu.Lock()
 	sess := a.sess
@@ -510,7 +519,7 @@ func (a *App) GetMap() map[string]interface{} {
 	sess := a.sess
 	a.mu.Unlock()
 	if m == nil {
-		return map[string]interface{}{"rooms": map[int]*mapper.Room{}, "zone_names": map[int]string{}, "current": 0}
+		return map[string]interface{}{"rooms": map[int]*mapper.Room{}, "zone_names": map[int]string{}, "favorites": []int{}, "current": 0}
 	}
 	cur := 0
 	if sess != nil {
@@ -520,8 +529,24 @@ func (a *App) GetMap() map[string]interface{} {
 		"rooms":      m.Rooms(),
 		"zone_names": m.ZoneNames(),
 		"mob_index":  m.MobIndex(),
+		"favorites":  m.Favorites(),
 		"current":    cur,
 	}
+}
+
+// SetFavorite adds a room to the quick "go to" menu or takes it off. It
+// returns an empty string, or the reason the room could not be added.
+func (a *App) SetFavorite(roomID int, on bool) string {
+	a.mu.Lock()
+	m := a.mapper
+	a.mu.Unlock()
+	if m == nil {
+		return "not connected"
+	}
+	if err := m.SetFavorite(roomID, on); err != nil {
+		return err.Error()
+	}
+	return ""
 }
 
 // SetZoneName assigns a display name to a zone ID.

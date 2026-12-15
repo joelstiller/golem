@@ -173,11 +173,61 @@ list buffs create
 list buffs add { cast 'shield' }
 list buffs add { cast 'haste' }
 list buffs add { cast 'stoneskin' }
+list buffs add { cast 'sanctuary' } 50   // optional priority, see below
+list buffs pop next                  // remove the top item, store it in $next
 list buffs remove { cast 'haste' }       // remove first matching item
 list buffs size count                // stores size in $count
 list buffs clear
 list buffs                           // show contents
 ```
+
+### Priorities and queues
+
+Every item has a priority from 1 to 99. As with triggers, **higher comes
+first**. An item added without a priority gets 1, the lowest, so it goes to the
+end of the list; a list where nothing has a priority is a plain
+first-in-first-out queue.
+
+```
+list todo add { rest }                 // priority 1
+list todo add { cast 'heal' } 99       // jumps to the top
+list todo add { cast 'shield' } 50
+list todo add { cast 'haste' } 50      // same priority: stays behind shield
+list todo                              // [cast 'heal' (99), cast 'shield' (50), cast 'haste' (50), rest (1)]
+```
+
+- Items with the same priority keep the order they were added in.
+- The priority goes after the closing brace, so the value must be in
+  `{ braces }`. Without braces a trailing number is part of the value:
+  `list path add north 2` adds the item `north 2`.
+- The priority can be a variable: `list todo add { flee } $urgency`.
+- A priority outside 1–99 is an error and nothing is added.
+- To change an item's priority, `remove` it and `add` it again.
+
+`pop` takes the top item off the list, which is how a list works as a queue:
+
+```
+list todo pop next       // $next = cast 'heal', and it is gone from the list
+list todo pop            // no variable: just shows the item removed
+```
+
+Popping an empty list sets the variable to an empty value. Check the size first
+when it matters:
+
+```
+alias next {
+    list todo size left
+    if $left == 0 {
+        echo Nothing queued.
+    } else {
+        list todo pop cmd
+        $cmd
+    }
+}
+```
+
+`foreach`, `remove` and `size` work the same on a list with priorities;
+`foreach` walks it from the top item down.
 
 Iterate with `foreach`:
 

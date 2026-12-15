@@ -8,7 +8,7 @@
   "frontend:dev:serverUrl": "auto",
   "info": {
     "productName": "golem",
-    "productVersion": "1.2.0",
+    "productVersion": "1.3.0",
     "productIdentifier": "com.joelstiller.golem",
     "copyright": "Joel Stiller"
   },

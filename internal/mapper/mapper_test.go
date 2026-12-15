@@ -282,3 +282,66 @@ func TestEnter_OtherCommandsAreIgnored(t *testing.T) {
 		}
 	}
 }
+
+func TestFavorites_AddRemoveAndPersist(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "map.json")
+	m := New(path)
+	m.RoomInfo(stonewitch)
+	m.RoomInfo(indicaWay)
+
+	if err := m.SetFavorite(3014, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetFavorite(3063, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetFavorite(3014, true); err != nil { // adding twice is harmless
+		t.Fatal(err)
+	}
+	if got := m.Favorites(); len(got) != 2 || got[0] != 3014 || got[1] != 3063 {
+		t.Fatalf("favorites = %v", got)
+	}
+	if got := New(path).Favorites(); len(got) != 2 || got[0] != 3014 {
+		t.Fatalf("after reload favorites = %v", got)
+	}
+
+	if err := m.SetFavorite(3014, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.SetFavorite(3014, false); err != nil { // removing twice is harmless
+		t.Fatal(err)
+	}
+	if got := m.Favorites(); len(got) != 1 || got[0] != 3063 {
+		t.Fatalf("after remove favorites = %v", got)
+	}
+}
+
+func TestFavorites_UnknownRoomRejected(t *testing.T) {
+	m := newTestMapper(t)
+	if err := m.SetFavorite(9999, true); err == nil {
+		t.Error("a room that is not on the map should be rejected")
+	}
+}
+
+func TestFavorites_LimitedToFive(t *testing.T) {
+	m := newTestMapper(t)
+	for n := 1; n <= MaxFavorites+1; n++ {
+		m.RoomInfo(Info{Num: n, Visible: true, Name: "Room", ZoneNum: 1, Exits: map[string]int{}})
+	}
+	for n := 1; n <= MaxFavorites; n++ {
+		if err := m.SetFavorite(n, true); err != nil {
+			t.Fatalf("favorite %d: %v", n, err)
+		}
+	}
+	if err := m.SetFavorite(MaxFavorites+1, true); err == nil {
+		t.Error("a sixth favorite should be rejected")
+	}
+	if got := len(m.Favorites()); got != MaxFavorites {
+		t.Errorf("have %d favorites, want %d", got, MaxFavorites)
+	}
+	// Taking one off makes room again.
+	m.SetFavorite(1, false)
+	if err := m.SetFavorite(MaxFavorites+1, true); err != nil {
+		t.Errorf("after removing one: %v", err)
+	}
+}

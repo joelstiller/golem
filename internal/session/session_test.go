@@ -1344,3 +1344,44 @@ func TestGMCP_ToggleWithoutConnectionIsAnError(t *testing.T) {
 		t.Error("expected an error with no connection")
 	}
 }
+
+func TestSession_PathBack(t *testing.T) {
+	s, _ := newTestSession()
+	s.PathLoad([]string{"@echo a", "@echo b", "@echo c"})
+	s.PathWalk()
+	s.PathWalk()
+	if got := s.PathBack(1); got != 1 {
+		t.Errorf("PathBack(1) = %d, want 1", got)
+	}
+	if pos, _ := s.PathStatus(); pos != 1 {
+		t.Errorf("position = %d, want 1", pos)
+	}
+	// Going back further than the start stops at the start.
+	if got := s.PathBack(5); got != 1 {
+		t.Errorf("PathBack(5) = %d, want 1", got)
+	}
+	if got := s.PathBack(1); got != 0 {
+		t.Errorf("PathBack at the start = %d, want 0", got)
+	}
+	if pos, _ := s.PathStatus(); pos != 0 {
+		t.Errorf("position = %d, want 0", pos)
+	}
+}
+
+func TestSession_PathBackRepeatsTheStep(t *testing.T) {
+	s, out := newTestSession()
+	s.PathLoad([]string{"@echo a", "@echo b"})
+	s.PathWalk()
+	s.PathBack(1)
+	s.PathWalk()
+	s.PathWalk()
+	var got []string
+	for _, o := range *out {
+		if o == "a" || o == "b" {
+			got = append(got, o)
+		}
+	}
+	if strings.Join(got, ",") != "a,a,b" {
+		t.Errorf("steps run = %v, want a,a,b", got)
+	}
+}

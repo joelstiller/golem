@@ -54,6 +54,7 @@ func (m *mockEnv) RemoveBind(key string)                                 {}
 func (m *mockEnv) ListBinds() string                                     { return "" }
 func (m *mockEnv) PathLoad(cmds []string)                                {}
 func (m *mockEnv) PathWalk() error                                       { return nil }
+func (m *mockEnv) PathBack(n int) int                                    { return 0 }
 func (m *mockEnv) PathReset()                                            {}
 func (m *mockEnv) PathClear()                                            {}
 func (m *mockEnv) PathOnEnd(action string)                               {}

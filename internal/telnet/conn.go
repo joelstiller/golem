@@ -1,6 +1,7 @@
 package telnet
 
 import (
+	"bytes"
 	"crypto/tls"
 	"fmt"
 	"io"
@@ -37,6 +38,11 @@ type Event struct {
 // half would be matched against triggers separately.
 const promptIdle = 120 * time.Millisecond
 
+// maxSB caps one subnegotiation payload. A room holding thousands of items
+// makes a Char.Items.List of several hundred KB, so the cap sits well above
+// that; past it the message is dropped rather than buffered without limit.
+const maxSB = 4 << 20
+
 // Conn is a telnet connection with IAC negotiation, MCCP2, and GMCP support.
 type Conn struct {
 	raw    net.Conn
@@ -56,6 +62,8 @@ type Conn struct {
 	// subnegotiation accumulator
 	inSB      bool
 	sbGotOpt  bool   // true once we've read the option byte after IAC SB
+	sbIAC     bool   // the previous byte inside the subnegotiation was IAC
+	sbOver    bool   // the payload outgrew maxSB and is being discarded
 	sbOpt     byte
 	sbBuf     []byte
 
@@ -326,31 +334,46 @@ func (c *Conn) shutdown() {
 // Callers must hold lineMu.
 func (c *Conn) processByte(b byte, remaining []byte, idx *int) bool {
 	if c.inSB {
-		if b == IAC {
-			// next byte should be SE
-			return false
-		}
-		if b == SE {
-			c.inSB = false
-			c.sbGotOpt = false
+		switch {
+		case c.sbIAC && b == SE:
+			// IAC SE: the subnegotiation is complete.
+			c.inSB, c.sbIAC = false, false
 			opt := c.sbOpt
-			c.handleSB(opt, c.sbBuf)
+			if c.sbGotOpt && !c.sbOver {
+				c.handleSB(opt, c.sbBuf)
+			} else if c.sbOver {
+				c.emitLocked(Event{Kind: EventInfo, Line: fmt.Sprintf(
+					"[telnet] dropped a subnegotiation over %d bytes (option %d)", maxSB, opt)})
+			}
 			c.sbBuf = c.sbBuf[:0]
-			if opt == OptMCCP2 {
+			if opt == OptMCCP2 && c.sbGotOpt {
 				// Bytes remaining in the current read buffer are already compressed.
 				c.mccpRemainder = append([]byte(nil), remaining...)
 				return true // signal readLoop to swap to zlib reader
 			}
 			return false
+		case c.sbIAC && b == IAC:
+			// IAC IAC: an escaped literal 0xFF inside the payload.
+			c.sbIAC = false
+			c.sbAppend(b)
+			return false
+		case c.sbIAC:
+			// IAC followed by anything else is a new telnet command, so the
+			// server never finished this subnegotiation (Dark Castle cuts off a
+			// message too big for its send buffer). Give up on it and handle
+			// this byte as the command it is, instead of swallowing game text
+			// until some later message happens to end.
+			c.abortSBLocked()
+			c.iacState = 1
+		case b == IAC:
+			c.sbIAC = true
+			return false
+		default:
+			// Everything else is payload — including a bare 0xF0, which is only
+			// SE after an IAC (it is also the first byte of a UTF-8 emoji).
+			c.sbAppend(b)
+			return false
 		}
-		if !c.sbGotOpt {
-			// First byte of subneg is the option code.
-			c.sbOpt = b
-			c.sbGotOpt = true
-		} else {
-			c.sbBuf = append(c.sbBuf, b)
-		}
-		return false
 	}
 
 	switch c.iacState {
@@ -359,18 +382,7 @@ func (c *Conn) processByte(b byte, remaining []byte, idx *int) bool {
 			c.iacState = 1
 			return false
 		}
-		// plain data byte
-		if b == '\r' {
-			return false // skip CR, wait for LF
-		}
-		if b == '\n' {
-			// Emit unconditionally, even when empty: blank lines are content.
-			line := string(c.lineBuf)
-			c.lineBuf = c.lineBuf[:0]
-			c.emitLocked(Event{Kind: EventLine, Line: line})
-			return false
-		}
-		c.lineBuf = append(c.lineBuf, b)
+		c.dataByteLocked(b)
 
 	case 1: // saw IAC
 		switch b {
@@ -383,7 +395,8 @@ func (c *Conn) processByte(b byte, remaining []byte, idx *int) bool {
 		case SB:
 			c.iacState = 0
 			c.inSB = true
-			c.sbGotOpt = false
+			c.sbGotOpt, c.sbIAC, c.sbOver = false, false, false
+			c.sbOpt = 0
 			c.sbBuf = c.sbBuf[:0]
 		case GA, EOR:
 			// The server has finished talking and is waiting for input: the
@@ -401,6 +414,70 @@ func (c *Conn) processByte(b byte, remaining []byte, idx *int) bool {
 		c.iacState = 0
 	}
 	return false
+}
+
+// sbAppend adds one byte to the open subnegotiation: the option code first,
+// then payload up to maxSB.
+func (c *Conn) sbAppend(b byte) {
+	switch {
+	case !c.sbGotOpt:
+		c.sbOpt = b
+		c.sbGotOpt = true
+	case len(c.sbBuf) >= maxSB:
+		c.sbOver = true
+	default:
+		c.sbBuf = append(c.sbBuf, b)
+	}
+}
+
+// abortSBLocked abandons a subnegotiation the server left unfinished. Game
+// text sent after the cut was collected as payload, so it is put back: GMCP
+// payloads are JSON, where a raw CR, LF or ESC cannot appear inside a string,
+// so the first one marks where terminal output took over. Only the tail of
+// the line the server was writing at the cut is lost. Callers hold lineMu.
+func (c *Conn) abortSBLocked() {
+	opt, gotOpt, data := c.sbOpt, c.sbGotOpt, c.sbBuf
+	c.inSB, c.sbIAC, c.sbGotOpt, c.sbOver = false, false, false, false
+
+	what := fmt.Sprintf("option %d", opt)
+	text := 0
+	if gotOpt && opt == OptGMCP {
+		name := data
+		if i := bytes.IndexByte(name, ' '); i >= 0 {
+			name = name[:i]
+		}
+		if len(name) > 64 {
+			name = name[:64]
+		}
+		what = "GMCP " + string(name)
+		text = len(data)
+		if i := bytes.IndexAny(data, "\r\n\x1b"); i >= 0 {
+			text = i
+		}
+	} else {
+		text = len(data)
+	}
+	c.emitLocked(Event{Kind: EventInfo, Line: fmt.Sprintf(
+		"[telnet] the server cut a message short (%s, %d bytes) — dropped it", what, text)})
+	for _, b := range data[text:] {
+		c.dataByteLocked(b)
+	}
+	c.sbBuf = c.sbBuf[:0]
+}
+
+// dataByteLocked handles one byte of ordinary terminal output.
+func (c *Conn) dataByteLocked(b byte) {
+	switch b {
+	case '\r':
+		// skip CR, wait for LF
+	case '\n':
+		// Emit unconditionally, even when empty: blank lines are content.
+		line := string(c.lineBuf)
+		c.lineBuf = c.lineBuf[:0]
+		c.emitLocked(Event{Kind: EventLine, Line: line})
+	default:
+		c.lineBuf = append(c.lineBuf, b)
+	}
 }
 
 func (c *Conn) handleOption(cmd, opt byte, remaining []byte, idx *int) {

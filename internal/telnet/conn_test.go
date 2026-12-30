@@ -3,6 +3,7 @@ package telnet
 import (
 	"io"
 	"net"
+	"strings"
 	"testing"
 	"time"
 )
@@ -440,5 +441,109 @@ func TestGMCP_SetOnAsksServer(t *testing.T) {
 	expectSilence(t, server, "after hello")
 	if !c.GMCPEnabled() {
 		t.Error("GMCP not enabled after the server agreed")
+	}
+}
+
+// ── subnegotiation framing ────────────────────────────────────────────────────
+
+func gmcpEvents(evs []Event) []Event {
+	var out []Event
+	for _, ev := range evs {
+		if ev.Kind == EventGMCP {
+			out = append(out, ev)
+		}
+	}
+	return out
+}
+
+// Dark Castle drops the tail of a message too big for its send buffer, so the
+// closing IAC SE never arrives. The game text that follows must still be shown,
+// and the next GMCP message must arrive intact.
+func TestReadLoop_TruncatedGMCPDoesNotSwallowText(t *testing.T) {
+	var in []byte
+	in = append(in, IAC, SB, OptGMCP)
+	in = append(in, `Char.Items.List {"location":"room","items":[{"id":1,"name":"a sharp sw`...)
+	in = append(in, "\r\nA sharp sword lies on the ground.\r\n\x1b[32mHP:100\x1b[0m > "...)
+	in = append(in, IAC, GA)
+	in = append(in, IAC, SB, OptGMCP)
+	in = append(in, `Char.Vitals {"hp":100}`...)
+	in = append(in, IAC, SE)
+	in = append(in, "You are hungry.\r\n"...)
+
+	evs := feed(t, time.Millisecond, in)
+	wantLines(t, evs, []Event{
+		{Line: ""},
+		{Line: "A sharp sword lies on the ground."},
+		{Line: "\x1b[32mHP:100\x1b[0m > ", Prompt: true},
+		{Line: "You are hungry."},
+	})
+	g := gmcpEvents(evs)
+	if len(g) != 1 || g[0].Package != "Char.Vitals" || string(g[0].Payload) != `{"hp":100}` {
+		t.Fatalf("GMCP events = %v, want only an intact Char.Vitals", g)
+	}
+	var noted bool
+	for _, ev := range evs {
+		if ev.Kind == EventInfo && strings.Contains(ev.Line, "GMCP Char.Items.List") {
+			noted = true
+		}
+	}
+	if !noted {
+		t.Error("no notice that a message was cut short")
+	}
+}
+
+// A truncated message followed directly by the next one: the new IAC SB must
+// start a fresh message rather than being appended to the broken one.
+func TestReadLoop_TruncatedGMCPThenNextMessage(t *testing.T) {
+	var in []byte
+	in = append(in, IAC, SB, OptGMCP)
+	in = append(in, `Char.Items.List {"items":[{"name":"a sha`...)
+	in = append(in, IAC, SB, OptGMCP)
+	in = append(in, `Room.Info {"num":5}`...)
+	in = append(in, IAC, SE)
+
+	g := gmcpEvents(feed(t, time.Millisecond, in))
+	if len(g) != 1 || g[0].Package != "Room.Info" || string(g[0].Payload) != `{"num":5}` {
+		t.Fatalf("GMCP events = %v, want only an intact Room.Info", g)
+	}
+}
+
+// 0xF0 is SE only after IAC. On its own it is payload — it is the first byte
+// of every UTF-8 emoji — and IAC IAC is one literal 0xFF.
+func TestReadLoop_GMCPPayloadMayContainSEAndEscapedIAC(t *testing.T) {
+	payload := "{\"text\":\"hi \xf0\x9f\x98\x80 \xff\"}"
+	var in []byte
+	in = append(in, IAC, SB, OptGMCP)
+	in = append(in, "Comm.Channel.Text {\"text\":\"hi \xf0\x9f\x98\x80 "...)
+	in = append(in, IAC, IAC)
+	in = append(in, `"}`...)
+	in = append(in, IAC, SE)
+	in = append(in, "after\r\n"...)
+
+	evs := feed(t, time.Millisecond, in)
+	g := gmcpEvents(evs)
+	if len(g) != 1 || string(g[0].Payload) != payload {
+		t.Fatalf("GMCP events = %v, want payload %q", g, payload)
+	}
+	wantLines(t, evs, []Event{{Line: "after"}})
+}
+
+// A very large message that does arrive whole is delivered whole, however the
+// network splits it.
+func TestReadLoop_LargeGMCPArrivesWhole(t *testing.T) {
+	body := `{"items":[` + strings.Repeat(`{"id":1,"name":"a sharp sword"},`, 12000) + `{}]}`
+	var in []byte
+	in = append(in, IAC, SB, OptGMCP)
+	in = append(in, "Char.Items.List "+body...)
+	in = append(in, IAC, SE)
+	var chunks [][]byte
+	for len(in) > 0 {
+		n := min(1460, len(in))
+		chunks = append(chunks, in[:n])
+		in = in[n:]
+	}
+	g := gmcpEvents(feed(t, 0, chunks...))
+	if len(g) != 1 || string(g[0].Payload) != body {
+		t.Fatalf("got %d GMCP events; payload did not survive intact", len(g))
 	}
 }

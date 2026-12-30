@@ -173,6 +173,13 @@ func (m *richMockEnv) PathWalk() error {
 	}
 	return nil
 }
+func (m *richMockEnv) PathBack(n int) int {
+	if n > m.pathPos {
+		n = m.pathPos
+	}
+	m.pathPos -= n
+	return n
+}
 func (m *richMockEnv) PathReset()            { m.pathPos = 0 }
 func (m *richMockEnv) PathClear()            { m.pathCmds = nil; m.pathTotal = 0; m.pathPos = 0 }
 func (m *richMockEnv) PathOnEnd(action string) { m.pathEnd = action }
@@ -1312,5 +1319,26 @@ func TestFormatList(t *testing.T) {
 	}
 	if got := formatList([]string{"a", "b"}, []int{9, 1}); got != "[a (9), b (1)]" {
 		t.Errorf("priority list: %s", got)
+	}
+}
+
+func TestPath_Back(t *testing.T) {
+	env := newRichEnv()
+	e := NewEvaluator()
+	e.RunBlock("path load { n;e;s }", env)
+	e.RunBlock("path walk", env)
+	e.RunBlock("path walk", env)
+	e.RunBlock("path back", env)
+	if env.pathPos != 1 {
+		t.Errorf("after path back: position %d, want 1", env.pathPos)
+	}
+	e.RunBlock("path walk", env)
+	e.RunBlock("path walk", env)
+	e.RunBlock("path back 2", env)
+	if env.pathPos != 1 {
+		t.Errorf("after path back 2: position %d, want 1", env.pathPos)
+	}
+	if err := e.RunBlock("path back lots", env); err == nil {
+		t.Error("expected an error for a non-numeric count")
 	}
 }

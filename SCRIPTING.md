@@ -461,6 +461,8 @@ Pairs naturally with a timer to auto-advance when a room is clear.
 ```
 path load { n;n;e;s;w;s }
 path walk               // execute next step (call from a timer or trigger)
+path back               // put the last step back, without sending anything
+path back 3             // put the last 3 steps back
 path reset              // go back to step 1 without clearing
 path clear              // clear path, position, and end action
 path onend { body }     // action to run when the last step is reached
@@ -469,6 +471,21 @@ path                    // show current position / total steps
 
 Each `path walk` call executes exactly one step. When the path is exhausted the
 `onend` action fires once (or `[path] end of path` is echoed if no action is set).
+
+### When a step is blocked
+
+`path walk` counts a step as taken as soon as it is sent. If the MUD refuses the
+move (you are fighting, a door is closed), the path is then one step ahead of
+where you really are. `path back` moves the position back one step so the next
+`path walk` sends the blocked step again. It sends nothing itself and stops at
+the start of the path.
+
+Tie it to the messages that block you:
+
+```
+trigger { No way!  You are still fighting! } { path back }
+trigger { The * seems to be closed. }        { path back }
+```
 
 ---
 

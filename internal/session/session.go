@@ -582,6 +582,20 @@ func (s *Session) Reset() {
 	}
 }
 
+// PathBack moves the path position back n steps without sending anything, so
+// a step that was blocked is taken again by the next PathWalk. It stops at
+// the start of the path and returns how many steps it actually went back.
+func (s *Session) PathBack(n int) int {
+	if n > s.pathPos {
+		n = s.pathPos
+	}
+	if n < 0 {
+		n = 0
+	}
+	s.pathPos -= n
+	return n
+}
+
 func (s *Session) PathWalk() error {
 	if s.pathPos >= len(s.pathCmds) {
 		if s.pathEndAction != "" {

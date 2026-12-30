@@ -506,6 +506,7 @@ func cmdShow(toks []Token, env Env) error {
 
 // path load { cmd1;cmd2;... }
 // path walk
+// path back [n]
 // path reset
 // path clear
 // path onend { body }
@@ -536,6 +537,23 @@ func cmdPath(toks []Token, e *Evaluator, env Env) error {
 		env.Echo(fmt.Sprintf("[path] loaded %d steps", len(cmds)))
 	case "walk":
 		return env.PathWalk()
+	case "back":
+		// Put steps back without sending anything: a step that was blocked
+		// (a fight, a closed door) gets taken again by the next "path walk".
+		n := 1
+		if len(ws) > 1 {
+			v, err := strconv.Atoi(env.ExpandVars(ws[1]))
+			if err != nil || v < 1 {
+				return fmt.Errorf("path back: expected a number of steps, got %q", ws[1])
+			}
+			n = v
+		}
+		if env.PathBack(n) == 0 {
+			env.Echo("[path] already at the start")
+		} else {
+			pos, total := env.PathStatus()
+			env.Echo(fmt.Sprintf("[path] back to step %d/%d", pos, total))
+		}
 	case "reset":
 		env.PathReset()
 		env.Echo("[path] reset to start")
@@ -549,7 +567,7 @@ func cmdPath(toks []Token, e *Evaluator, env Env) error {
 		env.PathOnEnd(bs[0])
 		env.Echo("[path] end action set")
 	default:
-		return fmt.Errorf("path: unknown subcommand %q (load/walk/reset/clear/onend)", op)
+		return fmt.Errorf("path: unknown subcommand %q (load/walk/back/reset/clear/onend)", op)
 	}
 	return nil
 }

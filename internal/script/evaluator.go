@@ -46,6 +46,7 @@ type Env interface {
 
 	PathLoad(cmds []string)
 	PathWalk() error
+	PathBack(n int) int
 	PathReset()
 	PathClear()
 	PathOnEnd(action string)
